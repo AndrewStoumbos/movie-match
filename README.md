@@ -73,14 +73,14 @@ answers only the TMDB requests the app makes and caches the answers for everyone
 cargo run --release -p movie-match-server    # uses TMDB_API_KEY from .env; listens on 127.0.0.1:8765
 ```
 
-Or build and run both in one go, with the app already pointed at the server (closing
-the app stops the server):
+With the server running elsewhere (such as on a home server), `cargo dev` builds and
+opens the app, which uses the server saved in its Settings:
 
 ```bash
 cargo dev
 ```
 
-Otherwise, in the app, set **Settings → Movie Match server** to `http://127.0.0.1:8765` (or run
+In the app, set **Settings → Movie Match server** to `http://127.0.0.1:8765` (or run
 the CLI with `--server http://127.0.0.1:8765`). It listens only on this computer by
 default; `--listen 0.0.0.0:8765` opens it to the network, but there's no rate limiting
 yet, so only do that on a network you trust.
@@ -198,7 +198,7 @@ ranking against each other.
 │   ├── src/lib.rs              # allowed requests, shared cache, TMDB pass-through
 │   ├── src/main.rs             # command line: --listen, --cache-dir
 │   └── tests/proxy.rs          # against a local TMDB stand-in
-├── xtask/                      # `cargo dev`: builds and runs the server and the app
+├── xtask/                      # `cargo dev`: builds and opens the app
 ├── .cargo/config.toml          # the `cargo dev` alias
 ├── src/
 │   ├── main.rs                 # CLI entry point
