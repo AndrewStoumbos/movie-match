@@ -13,6 +13,7 @@ pub mod movielens;
 pub mod profile;
 pub mod quality;
 pub mod recommend;
+pub mod resync;
 pub mod scoring;
 pub mod shift;
 pub mod tfidf;

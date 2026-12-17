@@ -40,7 +40,9 @@ Screens:
   how it was worked out (the CLI's `--explain`). For a movie you've rated, your rating
   is shown next to the prediction, which leaves it out as if you hadn't seen it.
 - **My ratings:** what each rating matched on TMDB. **Fix** a wrong or missing match by
-  pasting the TMDB link or id.
+  pasting the TMDB link or id. **Re-sync from Letterboxd** with a newer `ratings.csv`:
+  matches already found (or fixed) are kept, and it shows which ratings are new,
+  re-rated or removed, then how each film's score moved on Upcoming and Recent.
 - **Settings:** a Movie Match server or an API key, how many pages of upcoming, recent
   and popular movies to use, an optional country for cinema releases, whether to reuse
   downloads, and clearing downloaded data.
@@ -196,6 +198,7 @@ ranking against each other.
 │   ├── lib.rs                  # library root (modules below)
 │   ├── config.rs               # settings from env / .env
 │   ├── import.rs               # Letterboxd ratings.csv import
+│   ├── resync.rs               # re-sync: rating changes and how rankings moved (pure)
 │   ├── profile.rs              # ratings file + taste profile (liked / disliked)
 │   ├── features.rs             # movie -> field-weighted feature tokens + labels
 │   ├── tfidf.rs                # IDF table, vectors, cosine similarity
@@ -224,6 +227,7 @@ ranking against each other.
 │   ├── profile.rs              # ratings file parsing and validation
 │   ├── cache.rs                # disk cache behaviour
 │   ├── import.rs               # Letterboxd CSV parsing
+│   ├── resync.rs               # re-sync merge and ranking changes
 │   ├── dates.rs                # release windows and date maths
 │   ├── catalog.rs              # loading the catalog when some ids are gone
 │   ├── discover.rs             # country codes and the discover query
