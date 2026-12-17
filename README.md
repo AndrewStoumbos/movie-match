@@ -28,6 +28,11 @@ A Windows/macOS/Linux app with the same features as the CLI, no command line nee
    Export → Export your data), or drag it onto the window. Star ratings are doubled to
    the 1–10 scale. A movie-match `.toml` ratings file also works, and so does
    `movie-match.exe path\to\ratings.csv` (or "Open with").
+4. **Stay in sync (optional):** add your Letterboxd username under Settings. Each time
+   the app starts, after the first ranking, it reads your public Letterboxd feed (no
+   password) and adds or updates your latest ratings. The feed holds only your most
+   recent diary entries, so import the CSV once for your full history; ratings you
+   delete on Letterboxd are only removed by a CSV re-sync.
 
 Screens:
 - **Upcoming:** upcoming releases ranked for you, with posters, scores, the closest
@@ -43,6 +48,8 @@ Screens:
   pasting the TMDB link or id. **Re-sync from Letterboxd** with a newer `ratings.csv`:
   matches already found (or fixed) are kept, and it shows which ratings are new,
   re-rated or removed, then how each film's score moved on Upcoming and Recent.
+  **Sync recent ratings** does the same from your Letterboxd feed (adds and updates
+  only).
 - **Settings:** a Movie Match server or an API key, how many pages of upcoming, recent
   and popular movies to use, an optional country for cinema releases, whether to reuse
   downloads, and clearing downloaded data.
@@ -199,6 +206,7 @@ ranking against each other.
 │   ├── config.rs               # settings from env / .env
 │   ├── import.rs               # Letterboxd ratings.csv import
 │   ├── resync.rs               # re-sync: rating changes and how rankings moved (pure)
+│   ├── letterboxd.rs           # recent ratings from a public Letterboxd RSS feed
 │   ├── profile.rs              # ratings file + taste profile (liked / disliked)
 │   ├── features.rs             # movie -> field-weighted feature tokens + labels
 │   ├── tfidf.rs                # IDF table, vectors, cosine similarity
@@ -228,6 +236,7 @@ ranking against each other.
 │   ├── cache.rs                # disk cache behaviour
 │   ├── import.rs               # Letterboxd CSV parsing
 │   ├── resync.rs               # re-sync merge and ranking changes
+│   ├── letterboxd.rs           # feed parsing, usernames, feed updates
 │   ├── dates.rs                # release windows and date maths
 │   ├── catalog.rs              # loading the catalog when some ids are gone
 │   ├── discover.rs             # country codes and the discover query

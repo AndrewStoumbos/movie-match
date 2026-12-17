@@ -12,7 +12,13 @@ movies the user likes. See README.md for the roadmap.
   title + year, ignoring case; reports new / re-rated / removed as `RatingChange`s) and
   `ranking_changes` (films whose score changed, biggest first, then joined / left).
   The app keeps the ranking from before a re-sync and compares once the new one
-  finishes. Pure.
+  finishes. `update` applies a Letterboxd feed's recent ratings: adds and re-rates,
+  never removes, keeps saved TMDB ids and rows in place. Pure.
+- `src/letterboxd.rs` `LetterboxdClient::recent_ratings` reads a member's public RSS feed
+  (`letterboxd.com/<username>/rss/`, no login; only the latest diary entries) via
+  `parse_feed` (pure: rated films only, newest first, each with `tmdb:movieId`) and
+  `parse_username` (name, `@name` or profile link). The app syncs after its first
+  ranking (quietly) and from Settings / My ratings.
 - `src/profile.rs` `RatedMovie` ratings file (title or `tmdb_id`, rating 0.5-10) and
   `TasteProfile` (every rated movie as a vector, plus the mean rating; liked >= 7 and
   disliked <= 4 only label explanations)
@@ -70,7 +76,7 @@ movies the user likes. See README.md for the roadmap.
   `MovieExplanation`; a movie the user rated is left out of its own prediction (profile and
   shift), and `your_rating` carries their rating. Futures must stay `Send` (the app runs them
   on a multi-threaded runtime): stream over owned items, not references.
-- I/O lives only in `tmdb/`, `cache.rs`, `fetch.rs`, `catalog.rs`, `recommend.rs`.
+- I/O lives only in `tmdb/`, `cache.rs`, `fetch.rs`, `catalog.rs`, `recommend.rs`, `letterboxd.rs`.
 - `src/tmdb/`     TMDB API client (`mod.rs`) and response types (`models.rs`)
 - `tests/`        integration tests; builders in `tests/common/`, JSON in `tests/fixtures/`
 - `app/`          desktop app crate `movie-match-app` (eframe/egui), binary `movie-match`.

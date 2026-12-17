@@ -10,6 +10,7 @@ use movie_match::cache::DiskCache;
 use movie_match::catalog::CatalogOptions;
 use movie_match::fetch::Fetcher;
 use movie_match::import;
+use movie_match::letterboxd::{self, LetterboxdClient};
 use movie_match::profile::{self, RatedMovie, DISLIKED_UP_TO, LIKED_FROM};
 use movie_match::quality::Role;
 use movie_match::recommend::{self, MovieExplanation, Options, Ranking, Stage};
@@ -84,6 +85,8 @@ enum Action {
     OpenTab(Tab),
     /// Hide the last re-sync's changes.
     DismissResync,
+    /// Fetch the recent ratings from the Letterboxd username in Settings.
+    SyncLetterboxd,
 }
 
 /// The last Letterboxd re-sync: what changed in the ratings, and, once the new
@@ -128,6 +131,12 @@ pub struct MovieMatchApp {
     /// lookup (`None` if TMDB has no movie with that id).
     checking: Option<(usize, u64, Job<Option<MovieDetails>>)>,
     resync: Option<Resync>,
+    /// Recent ratings being fetched from Letterboxd, and whether it's the quiet sync
+    /// after the first ranking (no tab switch, no "up to date" notice).
+    feed_job: Option<(Job<Vec<RatedMovie>>, bool)>,
+    /// Sync from Letterboxd once the first ranking is in, so its lists show at once
+    /// and a sync that changes ratings has a ranking to compare against.
+    sync_after_ranking: bool,
 }
 
 impl MovieMatchApp {
@@ -172,6 +181,8 @@ impl MovieMatchApp {
             editing: None,
             checking: None,
             resync: None,
+            feed_job: None,
+            sync_after_ranking: false,
         };
         if let Some(path) = import {
             // Imports, then ranks (or asks for an API key first).
@@ -180,6 +191,7 @@ impl MovieMatchApp {
             app.tab = Tab::Settings;
         } else if app.ratings.is_some() {
             app.start_ranking(&cc.egui_ctx, false);
+            app.sync_after_ranking = app.letterboxd_username().is_some();
         }
         Ok(app)
     }
@@ -309,10 +321,19 @@ impl MovieMatchApp {
     }
 
     fn poll_jobs(&mut self, ctx: &egui::Context) {
+        if let Some(result) = self.feed_job.as_ref().and_then(|(job, _)| job.poll()) {
+            let (_, quiet) = self.feed_job.take().unzip();
+            self.finish_feed_sync(ctx, result, quiet.unwrap_or(false));
+        }
         if let Some(result) = self.ranking_job.as_ref().and_then(Job::poll) {
             self.ranking_job = None;
             match result {
-                Ok(ranking) => self.finish_ranking(ranking),
+                Ok(ranking) => {
+                    self.finish_ranking(ranking);
+                    if std::mem::take(&mut self.sync_after_ranking) {
+                        self.start_feed_sync(ctx, true);
+                    }
+                }
                 Err(err) => self.notice = Some(Notice::Error(err)),
             }
         }
@@ -409,6 +430,83 @@ impl MovieMatchApp {
             }
             None => (movies, None),
         };
+        let source = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.apply_ratings(ctx, movies, changes, source, true);
+    }
+
+    /// Starts fetching the recent ratings of the Letterboxd username in Settings.
+    /// `quiet` for the automatic sync: see [`Self::finish_feed_sync`].
+    fn start_feed_sync(&mut self, ctx: &egui::Context, quiet: bool) {
+        let Some(username) = self.letterboxd_username() else {
+            self.notice = Some(Notice::Error(
+                "Add your Letterboxd username under Settings first.".into(),
+            ));
+            return;
+        };
+        let job = Job::spawn(&self.runtime, ctx, async move {
+            LetterboxdClient::default().recent_ratings(&username).await
+        });
+        self.feed_job = Some((job, quiet));
+    }
+
+    /// Applies a Letterboxd sync: new ratings are added and changed ones updated;
+    /// nothing is removed, since the feed holds only the latest entries. A `quiet`
+    /// sync says nothing when nothing changed and doesn't switch tabs.
+    fn finish_feed_sync(
+        &mut self,
+        ctx: &egui::Context,
+        result: std::result::Result<Vec<RatedMovie>, String>,
+        quiet: bool,
+    ) {
+        let recent = match result {
+            Ok(recent) => recent,
+            Err(err) => {
+                self.notice = Some(Notice::Error(format!("Letterboxd sync failed: {err}")));
+                return;
+            }
+        };
+        let username = self.letterboxd_username().unwrap_or_default();
+        match &self.ratings {
+            Some(old) => {
+                let (movies, changes) = resync::update(&old.movies, recent);
+                if changes.is_empty() {
+                    if !quiet {
+                        self.notice = Some(Notice::Info(
+                            "Already up to date: no new ratings on Letterboxd.".into(),
+                        ));
+                    }
+                    return;
+                }
+                let source = old.source.clone();
+                self.apply_ratings(ctx, movies, Some(changes), source, !quiet);
+            }
+            None if recent.is_empty() => {
+                self.notice = Some(Notice::Info(format!(
+                    "No rated films in {username}'s recent Letterboxd activity. Import \
+                     ratings.csv from your Letterboxd export for your full history."
+                )));
+            }
+            None => {
+                let source = format!("Letterboxd ({username}, recent ratings only)");
+                self.apply_ratings(ctx, recent, None, source, !quiet);
+            }
+        }
+    }
+
+    /// Saves `movies` as the ratings and ranks them again. `changes` is what a
+    /// re-sync changed (`None` for a first import), shown on My ratings; with
+    /// `switch_tab`, the app goes there (or to Upcoming after a first import).
+    fn apply_ratings(
+        &mut self,
+        ctx: &egui::Context,
+        movies: Vec<RatedMovie>,
+        changes: Option<Vec<RatingChange>>,
+        source: String,
+        switch_tab: bool,
+    ) {
         if changes.as_ref().is_some_and(Vec::is_empty) {
             // Keep the saved list as it is: the export may list the same ratings in
             // another order, and a running ranking maps its ids onto rows by position.
@@ -417,10 +515,6 @@ impl MovieMatchApp {
             ));
             return;
         }
-        let source = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
         let saved = SavedRatings { source, movies };
         if let Err(err) = self.store.save_ratings(&saved) {
             self.notice = Some(Notice::Error(format!("{err:#}")));
@@ -435,8 +529,13 @@ impl MovieMatchApp {
                     .ranking
                     .take()
                     .or_else(|| self.resync.take().and_then(|r| r.previous));
+                let see = if switch_tab {
+                    ""
+                } else {
+                    " See My ratings for what changed."
+                };
                 self.notice = Some(Notice::Info(format!(
-                    "Re-synced: {}. Re-ranking to see what moved.",
+                    "Re-synced: {}. Re-ranking to see what moved.{see}",
                     change_summary(&changes)
                 )));
                 self.resync = Some(Resync {
@@ -463,11 +562,13 @@ impl MovieMatchApp {
         self.ranking = None;
         self.explained = None;
         self.editing = None;
-        self.tab = if self.resync.is_some() {
-            Tab::Ratings
-        } else {
-            Tab::Upcoming
-        };
+        if switch_tab {
+            self.tab = if self.resync.is_some() {
+                Tab::Ratings
+            } else {
+                Tab::Upcoming
+            };
+        }
         self.start_ranking(ctx, false);
     }
 
@@ -521,6 +622,7 @@ impl MovieMatchApp {
             Action::ClearTmdbId(row) => self.save_tmdb_id(ctx, row, None),
             Action::OpenTab(tab) => self.tab = tab,
             Action::DismissResync => self.resync = None,
+            Action::SyncLetterboxd => self.start_feed_sync(ctx, false),
         }
     }
 
@@ -530,6 +632,11 @@ impl MovieMatchApp {
         }
     }
 
+    /// The Letterboxd username from Settings, if one valid one is set.
+    fn letterboxd_username(&self) -> Option<String> {
+        letterboxd::parse_username(&self.settings.letterboxd_username)
+    }
+
     fn busy_text(&self) -> Option<String> {
         if self.ranking_job.is_some() {
             Some(self.stage_text())
@@ -537,6 +644,8 @@ impl MovieMatchApp {
             Some("Working out a score…".into())
         } else if self.search_job.is_some() {
             Some("Searching TMDB…".into())
+        } else if self.feed_job.is_some() {
+            Some("Syncing your Letterboxd ratings…".into())
         } else if self.checking.is_some() {
             Some("Checking that TMDB id…".into())
         } else {
@@ -895,6 +1004,17 @@ impl MovieMatchApp {
             {
                 action = Some(Action::Import);
             }
+            if self.letterboxd_username().is_some()
+                && ui
+                    .add_enabled(
+                        self.feed_job.is_none(),
+                        egui::Button::new("Sync recent ratings"),
+                    )
+                    .on_hover_text("Adds or updates your latest Letterboxd ratings (your most recent diary entries)")
+                    .clicked()
+            {
+                action = Some(Action::SyncLetterboxd);
+            }
             if ui
                 .add_enabled(self.ranking_job.is_none(), egui::Button::new("Match again"))
                 .clicked()
@@ -1068,6 +1188,41 @@ impl MovieMatchApp {
                                 "Using {url} from MOVIE_MATCH_SERVER instead of an API key."
                             ))
                             .weak(),
+                        );
+                    }
+                });
+
+                section(ui, "Letterboxd", |ui| {
+                    ui.label(
+                        "Your username: on every start, and with Sync on My ratings, your \
+                         latest Letterboxd ratings are added. It reads your public profile \
+                         feed (only your most recent diary entries), so no password is needed. \
+                         Import ratings.csv once for your full history.",
+                    );
+                    ui.horizontal(|ui| {
+                        settings_changed |= ui
+                            .add(
+                                egui::TextEdit::singleline(&mut self.settings.letterboxd_username)
+                                    .hint_text("username or letterboxd.com/username")
+                                    .desired_width(320.0),
+                            )
+                            .changed();
+                        if ui
+                            .add_enabled(
+                                self.letterboxd_username().is_some() && self.feed_job.is_none(),
+                                egui::Button::new("Sync now"),
+                            )
+                            .clicked()
+                        {
+                            action = Some(Action::SyncLetterboxd);
+                        }
+                    });
+                    let typed = !self.settings.letterboxd_username.trim().is_empty();
+                    if typed && self.letterboxd_username().is_none() {
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            "Use your Letterboxd username (letters, numbers and _) or your \
+                             profile link.",
                         );
                     }
                 });

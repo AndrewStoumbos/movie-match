@@ -37,6 +37,9 @@ pub struct Settings {
     pub reference_pages: u32,
     /// Reuse downloaded TMDB data between runs.
     pub use_cache: bool,
+    /// Letterboxd username (or profile link) whose public feed adds recent ratings.
+    /// Empty to sync only by importing the CSV export.
+    pub letterboxd_username: String,
 }
 
 impl Default for Settings {
@@ -53,6 +56,7 @@ impl Default for Settings {
             recent_months: 12,
             reference_pages: 5,
             use_cache: true,
+            letterboxd_username: String::new(),
         }
     }
 }

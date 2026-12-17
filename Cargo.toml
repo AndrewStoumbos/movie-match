@@ -11,6 +11,7 @@ clap = { version = "4", features = ["derive"] }
 csv = "1"
 dotenvy = "0.15"
 futures = "0.3"
+quick-xml = "0.37"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

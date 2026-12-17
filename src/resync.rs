@@ -56,6 +56,61 @@ pub fn merge(old: &[RatedMovie], mut new: Vec<RatedMovie>) -> (Vec<RatedMovie>, 
     (new, changes)
 }
 
+/// Applies `recent` ratings (say a Letterboxd feed's, which holds only the latest
+/// entries) to the saved ratings `old`: a movie already there takes its new rating,
+/// and any other is added at the end. Nothing is removed, since `recent` isn't the
+/// whole history. Returns the updated ratings, with `old`'s rows in place, and what
+/// changed, in `recent`'s order.
+///
+/// A movie is found by TMDB id when both entries have one, otherwise by title and
+/// year as in [`merge`]. A saved TMDB id is never replaced, so a match the user fixed
+/// stays; one missing is filled in from `recent`.
+pub fn update(old: &[RatedMovie], recent: Vec<RatedMovie>) -> (Vec<RatedMovie>, Vec<RatingChange>) {
+    let mut movies = old.to_vec();
+    let mut by_id: HashMap<u64, usize> = HashMap::new();
+    let mut by_key: HashMap<Key, usize> = HashMap::new();
+    for (row, movie) in movies.iter().enumerate() {
+        if let Some(id) = movie.tmdb_id {
+            by_id.entry(id).or_insert(row);
+        }
+        if let Some(key) = key(movie) {
+            by_key.entry(key).or_insert(row);
+        }
+    }
+    let mut changes = Vec::new();
+    for movie in recent {
+        let row = movie
+            .tmdb_id
+            .and_then(|id| by_id.get(&id))
+            .or_else(|| key(&movie).and_then(|key| by_key.get(&key)))
+            .copied();
+        match row {
+            Some(row) => {
+                let saved = &mut movies[row];
+                if saved.tmdb_id.is_none() {
+                    saved.tmdb_id = movie.tmdb_id;
+                }
+                if saved.rating() != movie.rating() {
+                    changes.push(change(saved, Some(saved.rating()), Some(movie.rating())));
+                    saved.rating = movie.rating;
+                }
+            }
+            None => {
+                changes.push(change(&movie, None, Some(movie.rating())));
+                let row = movies.len();
+                if let Some(id) = movie.tmdb_id {
+                    by_id.insert(id, row);
+                }
+                if let Some(key) = key(&movie) {
+                    by_key.insert(key, row);
+                }
+                movies.push(movie);
+            }
+        }
+    }
+    (movies, changes)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Key {
     Title(String, Option<u16>),
