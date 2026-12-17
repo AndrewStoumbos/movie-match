@@ -8,6 +8,11 @@ movies the user likes. See README.md for the roadmap.
 - `src/lib.rs`    library root
 - `src/config.rs` settings from env / `.env` (`TMDB_API_KEY`)
 - `src/import.rs` `parse_letterboxd_csv`: Letterboxd `ratings.csv` -> `RatedMovie` (stars x 2). Pure.
+- `src/resync.rs` re-sync: `merge` a fresh export into the saved ratings (keeps TMDB ids by
+  title + year, ignoring case; reports new / re-rated / removed as `RatingChange`s) and
+  `ranking_changes` (films whose score changed, biggest first, then joined / left).
+  The app keeps the ranking from before a re-sync and compares once the new one
+  finishes. Pure.
 - `src/profile.rs` `RatedMovie` ratings file (title or `tmdb_id`, rating 0.5-10) and
   `TasteProfile` (every rated movie as a vector, plus the mean rating; liked >= 7 and
   disliked <= 4 only label explanations)
