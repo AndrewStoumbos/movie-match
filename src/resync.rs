@@ -1,7 +1,7 @@
 //! Re-syncing ratings from a fresh export: what changed in the ratings, and how the
 //! rankings moved because of it. Pure.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::profile::RatedMovie;
 use crate::scoring::Ranked;
@@ -24,19 +24,21 @@ pub struct RatingChange {
 /// `new`'s order, then removed ones in `old`'s.
 ///
 /// Movies are matched by title (ignoring case and surrounding whitespace) and year;
-/// an entry without a title, by its TMDB id.
+/// an entry without a title, by its TMDB id. Two films with the same title and year
+/// pair up in order, so each keeps its own id.
 pub fn merge(old: &[RatedMovie], mut new: Vec<RatedMovie>) -> (Vec<RatedMovie>, Vec<RatingChange>) {
-    let mut before: HashMap<Key, &RatedMovie> = HashMap::new();
-    for movie in old {
+    let mut before: HashMap<Key, VecDeque<usize>> = HashMap::new();
+    for (row, movie) in old.iter().enumerate() {
         if let Some(key) = key(movie) {
-            before.entry(key).or_insert(movie);
+            before.entry(key).or_default().push_back(row);
         }
     }
     let mut changes = Vec::new();
     for movie in &mut new {
         let Some(key) = key(movie) else { continue };
-        match before.remove(&key) {
-            Some(previous) => {
+        match before.get_mut(&key).and_then(VecDeque::pop_front) {
+            Some(row) => {
+                let previous = &old[row];
                 if movie.tmdb_id.is_none() {
                     movie.tmdb_id = previous.tmdb_id;
                 }
@@ -48,10 +50,11 @@ pub fn merge(old: &[RatedMovie], mut new: Vec<RatedMovie>) -> (Vec<RatedMovie>, 
         }
     }
     // What's left in `before` is gone from the export; report it in `old`'s order.
+    let mut gone: Vec<usize> = before.into_values().flatten().collect();
+    gone.sort_unstable();
     changes.extend(
-        old.iter()
-            .filter(|movie| key(movie).is_some_and(|key| before.remove(&key).is_some()))
-            .map(|movie| change(movie, Some(movie.rating()), None)),
+        gone.into_iter()
+            .map(|row| change(&old[row], Some(old[row].rating()), None)),
     );
     (new, changes)
 }
@@ -63,29 +66,44 @@ pub fn merge(old: &[RatedMovie], mut new: Vec<RatedMovie>) -> (Vec<RatedMovie>, 
 /// changed, in `recent`'s order.
 ///
 /// A movie is found by TMDB id when both entries have one, otherwise by title and
-/// year as in [`merge`]. A saved TMDB id is never replaced, so a match the user fixed
-/// stays; one missing is filled in from `recent`.
+/// year as in [`merge`]: the first saved row with that title and year not matched yet,
+/// preferring one without another id, so same-titled films stay apart. A saved TMDB id is
+/// never replaced, so a match the user fixed stays; one missing is filled in from
+/// `recent` (compare the result with `old` to tell, as that alone isn't a change).
 pub fn update(old: &[RatedMovie], recent: Vec<RatedMovie>) -> (Vec<RatedMovie>, Vec<RatingChange>) {
     let mut movies = old.to_vec();
     let mut by_id: HashMap<u64, usize> = HashMap::new();
-    let mut by_key: HashMap<Key, usize> = HashMap::new();
+    let mut by_key: HashMap<Key, Vec<usize>> = HashMap::new();
     for (row, movie) in movies.iter().enumerate() {
         if let Some(id) = movie.tmdb_id {
             by_id.entry(id).or_insert(row);
         }
         if let Some(key) = key(movie) {
-            by_key.entry(key).or_insert(row);
+            by_key.entry(key).or_default().push(row);
         }
     }
+    let mut matched = HashSet::new();
     let mut changes = Vec::new();
     for movie in recent {
         let row = movie
             .tmdb_id
-            .and_then(|id| by_id.get(&id))
-            .or_else(|| key(&movie).and_then(|key| by_key.get(&key)))
-            .copied();
+            .and_then(|id| by_id.get(&id).copied())
+            .or_else(|| {
+                let rows = by_key.get(&key(&movie)?)?;
+                let free = || rows.iter().copied().filter(|row| !matched.contains(row));
+                // A row with no id (or this one) first, so same-titled films stay
+                // apart; else any, as the user may have fixed this row's id by hand.
+                free()
+                    .find(|&row| {
+                        movies[row]
+                            .tmdb_id
+                            .is_none_or(|id| Some(id) == movie.tmdb_id)
+                    })
+                    .or_else(|| free().next())
+            });
         match row {
             Some(row) => {
+                matched.insert(row);
                 let saved = &mut movies[row];
                 if saved.tmdb_id.is_none() {
                     saved.tmdb_id = movie.tmdb_id;
@@ -98,11 +116,12 @@ pub fn update(old: &[RatedMovie], recent: Vec<RatedMovie>) -> (Vec<RatedMovie>, 
             None => {
                 changes.push(change(&movie, None, Some(movie.rating())));
                 let row = movies.len();
+                matched.insert(row);
                 if let Some(id) = movie.tmdb_id {
                     by_id.insert(id, row);
                 }
                 if let Some(key) = key(&movie) {
-                    by_key.insert(key, row);
+                    by_key.entry(key).or_default().push(row);
                 }
                 movies.push(movie);
             }
