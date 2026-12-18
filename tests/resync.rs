@@ -159,3 +159,34 @@ fn ranking_changes_list_score_moves_biggest_first_then_joins_and_leaves() {
     assert_eq!(moved[0].score_change(), Some(25));
     assert_eq!(moved[2].score_change(), None);
 }
+
+#[test]
+fn same_titled_films_from_one_year_pair_up_in_order_and_keep_their_ids() {
+    let old = vec![
+        entry("Brothers", 2009, 7.0, Some(7445)),
+        // A second film with the same title and year, matched by hand.
+        entry("Brothers", 2009, 5.0, Some(999001)),
+    ];
+    let unchanged = vec![
+        entry("Brothers", 2009, 7.0, None),
+        entry("Brothers", 2009, 5.0, None),
+    ];
+
+    let (merged, changes) = merge(&old, unchanged);
+
+    let ids: Vec<Option<u64>> = merged.iter().map(|m| m.tmdb_id).collect();
+    assert_eq!(ids, [Some(7445), Some(999001)]);
+    assert!(changes.is_empty(), "{changes:?}");
+
+    // One of them gone from the export: it's the one reported as removed.
+    let (_, changes) = merge(&old, vec![entry("Brothers", 2009, 7.0, None)]);
+    assert_eq!(
+        changes,
+        [RatingChange {
+            title: "Brothers".into(),
+            year: Some(2009),
+            before: Some(5.0),
+            after: None,
+        }]
+    );
+}

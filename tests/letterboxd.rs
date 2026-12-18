@@ -140,3 +140,40 @@ async fn an_unknown_member_is_a_clear_error() {
         "{err:#}"
     );
 }
+
+#[test]
+fn same_titled_films_in_the_feed_land_on_their_own_rows() {
+    let saved = vec![
+        film("Brothers", 2009, 7.0, None),
+        film("Brothers", 2009, 5.0, None),
+    ];
+    let recent = vec![
+        film("Brothers", 2009, 8.0, Some(7445)),
+        film("Brothers", 2009, 5.0, Some(999001)),
+    ];
+
+    let (movies, changes) = update(&saved, recent);
+
+    assert_eq!(
+        movies,
+        [
+            film("Brothers", 2009, 8.0, Some(7445)),
+            film("Brothers", 2009, 5.0, Some(999001)),
+        ]
+    );
+    assert_eq!(changes.len(), 1, "only the first was re-rated");
+}
+
+#[test]
+fn an_id_from_the_feed_alone_changes_the_ratings_but_isnt_a_rating_change() {
+    let saved = vec![film("Obscure Title", 1971, 8.0, None)];
+
+    let (movies, changes) = update(&saved, vec![film("Obscure Title", 1971, 8.0, Some(12345))]);
+
+    assert!(changes.is_empty());
+    assert_ne!(
+        movies, saved,
+        "the app saves ratings that differ from the saved ones"
+    );
+    assert_eq!(movies[0].tmdb_id, Some(12345));
+}
