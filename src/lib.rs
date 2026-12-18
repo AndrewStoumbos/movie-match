@@ -9,6 +9,7 @@ pub mod evaluate;
 pub mod features;
 pub mod fetch;
 pub mod import;
+pub mod letterboxd;
 pub mod movielens;
 pub mod profile;
 pub mod quality;

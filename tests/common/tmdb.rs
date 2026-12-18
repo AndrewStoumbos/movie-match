@@ -70,9 +70,13 @@ fn read_request_head(stream: &mut TcpStream) -> String {
 /// environment variables, so loopback requests are never sent through a proxy to
 /// another host.
 pub fn local_client(base: String) -> TmdbClient {
-    let http = reqwest::Client::builder()
+    TmdbClient::with_base_url(http(), API_KEY.to_string(), base)
+}
+
+/// An HTTP client that ignores proxy environment variables (see [`local_client`]).
+pub fn http() -> reqwest::Client {
+    reqwest::Client::builder()
         .no_proxy()
         .build()
-        .expect("build HTTP client");
-    TmdbClient::with_base_url(http, API_KEY.to_string(), base)
+        .expect("build HTTP client")
 }

@@ -12,7 +12,13 @@ movies the user likes. See README.md for the roadmap.
   title + year, ignoring case; reports new / re-rated / removed as `RatingChange`s) and
   `ranking_changes` (films whose score changed, biggest first, then joined / left).
   The app keeps the ranking from before a re-sync and compares once the new one
-  finishes. Pure.
+  finishes. `update` applies a Letterboxd feed's recent ratings: adds and re-rates,
+  never removes, keeps saved TMDB ids and rows in place. Pure.
+- `src/letterboxd.rs` `LetterboxdClient::recent_ratings` reads a member's public RSS feed
+  (`letterboxd.com/<username>/rss/`, no login; only the latest diary entries) via
+  `parse_feed` (pure: rated films only, newest first, each with `tmdb:movieId`) and
+  `parse_username` (name, `@name` or profile link). The app syncs after its first
+  ranking (quietly) and from Settings / My ratings.
 - `src/profile.rs` `RatedMovie` ratings file (title or `tmdb_id`, rating 0.5-10) and
   `TasteProfile` (every rated movie as a vector, plus the mean rating; liked >= 7 and
   disliked <= 4 only label explanations)
@@ -70,7 +76,7 @@ movies the user likes. See README.md for the roadmap.
   `MovieExplanation`; a movie the user rated is left out of its own prediction (profile and
   shift), and `your_rating` carries their rating. Futures must stay `Send` (the app runs them
   on a multi-threaded runtime): stream over owned items, not references.
-- I/O lives only in `tmdb/`, `cache.rs`, `fetch.rs`, `catalog.rs`, `recommend.rs`.
+- I/O lives only in `tmdb/`, `cache.rs`, `fetch.rs`, `catalog.rs`, `recommend.rs`, `letterboxd.rs`.
 - `src/tmdb/`     TMDB API client (`mod.rs`) and response types (`models.rs`)
 - `tests/`        integration tests; builders in `tests/common/`, JSON in `tests/fixtures/`
 - `app/`          desktop app crate `movie-match-app` (eframe/egui), binary `movie-match`.
@@ -88,13 +94,13 @@ movies the user likes. See README.md for the roadmap.
   `127.0.0.1:8765` by default; no rate limiting yet, so don't expose it beyond the machine
   without adding some.
 
-- `xtask/`        `cargo dev` (alias in `.cargo/config.toml`): release-builds the server and
-  the app, starts the server, opens the app with `MOVIE_MATCH_SERVER` set (the app's
-  fallback when no server is saved), and stops the server when the app closes. Std only.
+- `xtask/`        `cargo dev` (alias in `.cargo/config.toml`): release-builds the app and
+  opens it. No local server: the app uses the server saved in its Settings (the home
+  server). Std only.
 
 ## Commands
 - Build: `cargo build`
-- Build and run the server and the app together: `cargo dev`
+- Build and open the app (release): `cargo dev`
 - Run the server: `cargo run -p movie-match-server` (key from `TMDB_API_KEY` / `.env`); the
   app's Settings → "Movie Match server", or the CLI's `--server`, points at it
 - Run the desktop app: `cargo run -p movie-match-app` (release exe:
