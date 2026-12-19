@@ -12,17 +12,18 @@ use movie_match::fetch::Fetcher;
 use movie_match::filter::{self, ListFilter, ListSort, RatingGroup, RatingSort};
 use movie_match::import;
 use movie_match::letterboxd::{self, LetterboxdClient};
-use movie_match::profile::{self, RatedMovie, DISLIKED_UP_TO, LIKED_FROM};
+use movie_match::profile::{RatedMovie, DISLIKED_UP_TO, LIKED_FROM};
 use movie_match::quality::Role;
 use movie_match::recommend::{self, MovieExplanation, Options, Ranking, Stage};
-use movie_match::resync::{self, Moved, RatingChange};
+use movie_match::resync::{self, Moved, RatingChange, Resync};
 use movie_match::scoring::{AudienceView, Basis, Breakdown, Ranked, TrackRecordNudge};
-use movie_match::tmdb::{Movie, MovieDetails, Region, TmdbClient};
+use movie_match::store::{SavedRatings, Store};
+use movie_match::tmdb::{parse_movie_id, Movie, MovieDetails, Region, TmdbClient};
 use movie_match::watch::{self, WatchInfo};
 use tokio::runtime::Runtime;
 
 use crate::jobs::Job;
-use crate::store::{system_region, SavedRatings, Settings, Store};
+use crate::store::{cache_dir, clear_cache, open_store, system_region, Settings};
 
 const POSTER_SIZE: egui::Vec2 = egui::vec2(72.0, 108.0);
 const API_KEY_URL: &str = "https://www.themoviedb.org/settings/api";
@@ -154,19 +155,6 @@ enum Action {
     SyncLetterboxd,
 }
 
-/// The last Letterboxd re-sync: what changed in the ratings, and, once the new
-/// ranking is in, how the lists moved.
-struct Resync {
-    ratings: Vec<RatingChange>,
-    /// The ranking from before the re-sync, kept until the new one finishes.
-    previous: Option<Ranking>,
-    /// The ratings `previous` was ranked from. A second re-sync before the ranking
-    /// finishes lists its changes from these, so every change behind the moves shows.
-    baseline: Vec<RatedMovie>,
-    upcoming: Option<Vec<Moved>>,
-    recent: Option<Vec<Moved>>,
-}
-
 type Explained = Option<MovieExplanation>;
 
 pub struct MovieMatchApp {
@@ -221,13 +209,14 @@ impl MovieMatchApp {
             .enable_all()
             .build()
             .context("could not start background tasks")?;
-        let store = Store::open()?;
+        let store = open_store()?;
 
         let mut notice = None;
         let settings = store.load_settings().unwrap_or_else(|err| {
             notice = Some(Notice::Error(format!("{err:#}")));
-            Settings::default()
+            None
         });
+        let settings: Settings = settings.unwrap_or_default();
         let not_interested = store.load_not_interested().unwrap_or_else(|err| {
             notice = Some(Notice::Error(format!("{err:#}")));
             BTreeSet::new()
@@ -344,7 +333,7 @@ impl MovieMatchApp {
             }
         };
         let cache = self.settings.use_cache.then(|| {
-            let cache = DiskCache::new(self.store.cache_dir());
+            let cache = DiskCache::new(cache_dir(&self.store));
             if refresh {
                 cache.refreshing()
             } else {
@@ -485,7 +474,7 @@ impl MovieMatchApp {
     /// dropped, so that rating is looked up by title next time.
     fn finish_ranking(&mut self, ranking: Ranking) {
         if let Some(ratings) = &mut self.ratings {
-            if apply_resolved_ids(&mut ratings.movies, &ranking.resolved.ids) {
+            if ranking.resolved.save_ids(&mut ratings.movies) {
                 if let Err(err) = self.store.save_ratings(ratings) {
                     self.notice = Some(Notice::Error(format!("{err:#}")));
                 }
@@ -498,20 +487,7 @@ impl MovieMatchApp {
             )));
         }
         if let Some(resync) = &mut self.resync {
-            if let Some(previous) = resync.previous.take() {
-                // As the lists are shown: without the films marked not interested.
-                let shown = |list: &[Ranked]| -> Vec<Ranked> {
-                    list.iter()
-                        .filter(|r| !self.not_interested.contains(&r.movie.id))
-                        .cloned()
-                        .collect()
-                };
-                let moved = |before: &[Ranked], after: &[Ranked]| {
-                    resync::ranking_changes(&shown(before), &shown(after))
-                };
-                resync.upcoming = Some(moved(&previous.ranked, &ranking.ranked));
-                resync.recent = Some(moved(&previous.recent, &ranking.recent));
-            }
+            resync.finish(&ranking, &self.not_interested);
         }
         self.ranking = Some(ranking);
     }
@@ -557,7 +533,14 @@ impl MovieMatchApp {
     }
 
     fn import_file(&mut self, ctx: &egui::Context, path: &Path) {
-        let movies = match read_ratings_file(path) {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let read = std::fs::read_to_string(path)
+            .with_context(|| format!("could not read {}", path.display()))
+            .and_then(|text| import::parse_ratings(&name, &text));
+        let movies = match read {
             Ok(movies) if !movies.is_empty() => movies,
             Ok(_) => {
                 self.notice = Some(Notice::Error(
@@ -580,11 +563,7 @@ impl MovieMatchApp {
             }
             None => (movies, None),
         };
-        let source = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        self.apply_ratings(ctx, movies, changes, source, true, false);
+        self.apply_ratings(ctx, movies, changes, name, true, false);
     }
 
     /// Starts fetching the recent ratings of the Letterboxd username in Settings.
@@ -703,26 +682,16 @@ impl MovieMatchApp {
         self.ratings = Some(saved);
         match changes {
             Some(changes) => {
-                // Compare against the last finished ranking, or else the one an
-                // earlier re-sync is still waiting to compare against: then list the
-                // changes since that one's ratings too.
-                let (previous, baseline, changes) = match self.ranking.take() {
-                    Some(ranking) => (Some(ranking), before, changes),
-                    None => match self.resync.take() {
-                        Some(Resync {
-                            previous: Some(previous),
-                            baseline,
-                            ..
-                        }) => {
-                            let (_, since) = resync::merge(&baseline, movies);
-                            (Some(previous), baseline, since)
-                        }
-                        _ => (None, before, changes),
-                    },
-                };
+                let resync = Resync::new(
+                    changes,
+                    before,
+                    &movies,
+                    self.ranking.take(),
+                    self.resync.take(),
+                );
                 let synced = format!(
                     "Re-synced: {}. Re-ranking to see what moved.",
-                    change_summary(&changes)
+                    resync::summary(&resync.ratings)
                 );
                 self.notice = Some(Notice::Info(match (switch_tab, self.notice.take()) {
                     (false, Some(Notice::Info(shown))) => {
@@ -731,13 +700,7 @@ impl MovieMatchApp {
                     (false, _) => format!("{synced} See My ratings for what changed."),
                     (true, _) => synced,
                 }));
-                self.resync = Some(Resync {
-                    ratings: changes,
-                    previous,
-                    baseline,
-                    upcoming: None,
-                    recent: None,
-                });
+                self.resync = Some(resync);
             }
             None => {
                 self.notice = Some(Notice::Info(format!(
@@ -1346,7 +1309,7 @@ impl MovieMatchApp {
                                                     .hint_text("themoviedb.org/movie/… link or id")
                                                     .desired_width(220.0),
                                             );
-                                            let parsed = parse_tmdb_id(text);
+                                            let parsed = parse_movie_id(text);
                                             if ui
                                                 .add_enabled(
                                                     parsed.is_some() && !checking,
@@ -1373,7 +1336,7 @@ impl MovieMatchApp {
                                                 cancel = true;
                                             }
                                         });
-                                        if !text.trim().is_empty() && parse_tmdb_id(text).is_none() {
+                                        if !text.trim().is_empty() && parse_movie_id(text).is_none() {
                                             ui.label(
                                                 RichText::new(
                                                     "Paste a themoviedb.org/movie/… link or just the number.",
@@ -1590,7 +1553,7 @@ impl MovieMatchApp {
                     ui.label("Your ratings, settings and downloaded movie data are kept in:");
                     ui.label(RichText::new(self.store.dir().display().to_string()).monospace());
                     if ui.button("Clear downloaded data").clicked() {
-                        self.notice = Some(match self.store.clear_cache() {
+                        self.notice = Some(match clear_cache(&self.store) {
                             Ok(()) => Notice::Info("Downloaded data cleared.".into()),
                             Err(err) => Notice::Error(format!("{err:#}")),
                         });
@@ -2280,31 +2243,8 @@ fn score_badge(ui: &mut egui::Ui, score: u8) {
 /// How many rating changes to list, and how many moved films per list.
 const RESYNC_SHOWN: usize = 10;
 
-/// "3 new ratings, 1 re-rated, 2 removed", leaving out kinds with none.
-fn change_summary(changes: &[RatingChange]) -> String {
-    let count = |f: fn(&RatingChange) -> bool| changes.iter().filter(|c| f(c)).count();
-    let added = count(|c| c.before.is_none());
-    let removed = count(|c| c.after.is_none());
-    let rerated = changes.len() - added - removed;
-    let mut parts = Vec::new();
-    if added > 0 {
-        let s = if added == 1 { "" } else { "s" };
-        parts.push(format!("{added} new rating{s}"));
-    }
-    if rerated > 0 {
-        parts.push(format!("{rerated} re-rated"));
-    }
-    if removed > 0 {
-        parts.push(format!("{removed} removed"));
-    }
-    if parts.is_empty() {
-        return "no ratings changed overall".into();
-    }
-    parts.join(", ")
-}
-
-/// The last re-sync's changes, without films in `not_interested` (some may have been
-/// marked since the lists were compared). Returns `true` when Dismiss was clicked.
+/// The last re-sync's changes, without films in `not_interested`. Returns `true` when
+/// Dismiss was clicked.
 fn resync_view(
     ui: &mut egui::Ui,
     resync: &Resync,
@@ -2313,7 +2253,7 @@ fn resync_view(
 ) -> bool {
     let mut dismiss = false;
     section(ui, "What changed in your last re-sync", |ui| {
-        ui.label(format!("{}.", change_summary(&resync.ratings)));
+        ui.label(format!("{}.", resync::summary(&resync.ratings)));
         for change in resync.ratings.iter().take(RESYNC_SHOWN) {
             let year = change.year.map_or(String::new(), |y| format!(" ({y})"));
             let text = match (change.before, change.after) {
@@ -2339,10 +2279,10 @@ fn resync_view(
         }
         more(ui, resync.ratings.len());
         ui.add_space(6.0);
-        match (&resync.upcoming, &resync.recent) {
-            (Some(upcoming), Some(recent)) => {
-                moved_list(ui, "Upcoming", upcoming, not_interested);
-                moved_list(ui, "Recent", recent, not_interested);
+        match resync.moves(not_interested) {
+            Some(moved) => {
+                moved_list(ui, "Upcoming", &moved.upcoming);
+                moved_list(ui, "Recent", &moved.recent);
                 ui.label(
                     RichText::new(
                         "Films can also join or leave a list because the release lists \
@@ -2351,7 +2291,7 @@ fn resync_view(
                     .weak(),
                 );
             }
-            _ if resync.previous.is_none() => {
+            None if !resync.is_waiting() => {
                 ui.label(
                     RichText::new(
                         "There was no finished ranking before this re-sync, so there's \
@@ -2360,13 +2300,13 @@ fn resync_view(
                     .weak(),
                 );
             }
-            _ if ranking => {
+            None if ranking => {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label("Re-ranking to see how your lists moved…");
                 });
             }
-            _ => {
+            None => {
                 ui.label(
                     RichText::new("Your lists will be compared once they're ranked again.").weak(),
                 );
@@ -2379,11 +2319,7 @@ fn resync_view(
 }
 
 /// One list's moved films, biggest score change first.
-fn moved_list(ui: &mut egui::Ui, name: &str, moved: &[Moved], not_interested: &BTreeSet<u64>) {
-    let moved: Vec<&Moved> = moved
-        .iter()
-        .filter(|m| !not_interested.contains(&m.id))
-        .collect();
+fn moved_list(ui: &mut egui::Ui, name: &str, moved: &[Moved]) {
     ui.label(RichText::new(name).strong());
     if moved.is_empty() {
         ui.label(RichText::new("No scores changed.").weak());
@@ -2425,32 +2361,6 @@ fn more(ui: &mut egui::Ui, total: usize) {
     if total > RESYNC_SHOWN {
         ui.label(RichText::new(format!("and {} more", total - RESYNC_SHOWN)).weak());
     }
-}
-
-fn read_ratings_file(path: &Path) -> Result<Vec<RatedMovie>> {
-    let text = std::fs::read_to_string(path)
-        .with_context(|| format!("could not read {}", path.display()))?;
-    let is_toml = path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"));
-    if is_toml {
-        profile::parse_rated_movies(&text)
-    } else {
-        import::parse_letterboxd_csv(&text)
-    }
-}
-
-/// A TMDB movie id from a bare number or a movie link like
-/// `themoviedb.org/movie/603-the-matrix`. Anything else, such as a TV link
-/// (`/tv/1399`), is rejected rather than guessed at.
-fn parse_tmdb_id(text: &str) -> Option<u64> {
-    let text = text.trim();
-    let digits: String = match text.rsplit_once("/movie/") {
-        Some((_, tail)) => tail.chars().take_while(char::is_ascii_digit).collect(),
-        None if text.chars().all(|c| c.is_ascii_digit()) => text.to_string(),
-        None => return None,
-    };
-    digits.parse().ok().filter(|id| *id > 0)
 }
 
 fn rated_title(movie: &RatedMovie) -> String {
@@ -2504,62 +2414,9 @@ fn shorten(text: &str, max_chars: usize) -> String {
     format!("{cut}…")
 }
 
-/// Writes the TMDB ids a ranking resolved onto the ratings it was ranked from (one
-/// id per rating, in order). Returns whether anything changed. Ids for a list of a
-/// different length can't belong to these ratings, so they're ignored.
-fn apply_resolved_ids(movies: &mut [RatedMovie], ids: &[Option<u64>]) -> bool {
-    if movies.len() != ids.len() {
-        return false;
-    }
-    let mut changed = false;
-    for (movie, id) in movies.iter_mut().zip(ids) {
-        if movie.tmdb_id != *id {
-            movie.tmdb_id = *id;
-            changed = true;
-        }
-    }
-    changed
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{
-        apply_resolved_ids, change_summary, month_text, parse_tmdb_id, shorten, thousands,
-    };
-    use movie_match::profile::RatedMovie;
-    use movie_match::resync::RatingChange;
-
-    fn rated(title: &str, tmdb_id: Option<u64>) -> RatedMovie {
-        RatedMovie {
-            title: Some(title.into()),
-            tmdb_id,
-            ..RatedMovie::default()
-        }
-    }
-
-    #[test]
-    fn resolved_ids_are_saved_in_order() {
-        let mut movies = vec![rated("Alien", None), rated("Heat", Some(949))];
-        assert!(apply_resolved_ids(&mut movies, &[Some(348), Some(949)]));
-        assert_eq!(movies[0].tmdb_id, Some(348));
-        assert_eq!(movies[1].tmdb_id, Some(949));
-        // Nothing new: nothing to save.
-        assert!(!apply_resolved_ids(&mut movies, &[Some(348), Some(949)]));
-        // An id TMDB no longer has comes back as `None` and is cleared.
-        assert!(apply_resolved_ids(&mut movies, &[None, Some(949)]));
-        assert_eq!(movies[0].tmdb_id, None);
-    }
-
-    #[test]
-    fn ids_for_a_different_list_are_ignored() {
-        let mut movies = vec![rated("Alien", None), rated("Heat", None)];
-        assert!(!apply_resolved_ids(&mut movies, &[Some(603)]));
-        assert!(!apply_resolved_ids(
-            &mut movies,
-            &[Some(603), Some(1), Some(2)]
-        ));
-        assert!(movies.iter().all(|m| m.tmdb_id.is_none()));
-    }
+    use super::{month_text, shorten, thousands};
 
     #[test]
     fn vote_counts_get_thousands_separators() {
@@ -2570,51 +2427,9 @@ mod tests {
     }
 
     #[test]
-    fn tmdb_ids_come_from_links_or_numbers() {
-        assert_eq!(parse_tmdb_id("603"), Some(603));
-        assert_eq!(
-            parse_tmdb_id("https://www.themoviedb.org/movie/603-the-matrix"),
-            Some(603)
-        );
-        assert_eq!(parse_tmdb_id(" 27205 "), Some(27205));
-        assert_eq!(parse_tmdb_id("the matrix"), None);
-        assert_eq!(parse_tmdb_id("0"), None);
-    }
-
-    #[test]
-    fn non_movie_links_and_stray_text_are_rejected() {
-        // A TV show's id would point at an unrelated movie.
-        assert_eq!(parse_tmdb_id("https://www.themoviedb.org/tv/1399"), None);
-        assert_eq!(parse_tmdb_id("https://www.themoviedb.org/person/287"), None);
-        assert_eq!(parse_tmdb_id("603abc"), None);
-        assert_eq!(parse_tmdb_id(""), None);
-    }
-
-    #[test]
     fn shorten_cuts_at_a_word() {
         assert_eq!(shorten("short", 10), "short");
         assert_eq!(shorten("one two three four", 9), "one two…");
-    }
-
-    #[test]
-    fn change_summary_counts_each_kind_and_says_when_nothing_changed() {
-        let change = |before, after| RatingChange {
-            title: "A film".into(),
-            year: None,
-            before,
-            after,
-        };
-        let changes = [
-            change(None, Some(8.0)),
-            change(None, Some(6.0)),
-            change(Some(5.0), Some(7.0)),
-            change(Some(4.0), None),
-        ];
-        assert_eq!(
-            change_summary(&changes),
-            "2 new ratings, 1 re-rated, 1 removed"
-        );
-        assert_eq!(change_summary(&[]), "no ratings changed overall");
     }
 
     #[test]

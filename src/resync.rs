@@ -1,13 +1,16 @@
 //! Re-syncing ratings from a fresh export: what changed in the ratings, and how the
 //! rankings moved because of it. Pure.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+
+use serde::Serialize;
 
 use crate::profile::RatedMovie;
+use crate::recommend::Ranking;
 use crate::scoring::Ranked;
 
 /// One rating that differs between two imports.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RatingChange {
     pub title: String,
     pub year: Option<u16>,
@@ -178,7 +181,7 @@ fn change(movie: &RatedMovie, before: Option<f32>, after: Option<f32>) -> Rating
 }
 
 /// A film whose place in a ranked list changed between two rankings.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Moved {
     pub id: u64,
     pub title: String,
@@ -243,4 +246,125 @@ pub fn ranking_changes(before: &[Ranked], after: &[Ranked]) -> Vec<Moved> {
         (group, size, position)
     });
     moved
+}
+
+/// "3 new ratings, 1 re-rated, 2 removed", leaving out kinds with none.
+pub fn summary(changes: &[RatingChange]) -> String {
+    let count = |f: fn(&RatingChange) -> bool| changes.iter().filter(|c| f(c)).count();
+    let added = count(|c| c.before.is_none());
+    let removed = count(|c| c.after.is_none());
+    let rerated = changes.len() - added - removed;
+    let mut parts = Vec::new();
+    if added > 0 {
+        let s = if added == 1 { "" } else { "s" };
+        parts.push(format!("{added} new rating{s}"));
+    }
+    if rerated > 0 {
+        parts.push(format!("{rerated} re-rated"));
+    }
+    if removed > 0 {
+        parts.push(format!("{removed} removed"));
+    }
+    if parts.is_empty() {
+        return "no ratings changed overall".into();
+    }
+    parts.join(", ")
+}
+
+/// The last re-sync: what changed in the ratings, and, once the ranking after it is in,
+/// how the lists moved.
+#[derive(Debug, Clone)]
+pub struct Resync {
+    pub ratings: Vec<RatingChange>,
+    /// The ranking from before the re-sync, kept until the new one finishes.
+    previous: Option<Ranking>,
+    /// The ratings `previous` was ranked from. A second re-sync before the ranking
+    /// finishes lists its changes from these, so every change behind the moves shows.
+    baseline: Vec<RatedMovie>,
+    moved: Option<ListMoves>,
+}
+
+/// How both lists moved, each as from [`ranking_changes`].
+#[derive(Debug, Clone)]
+pub struct ListMoves {
+    pub upcoming: Vec<Moved>,
+    pub recent: Vec<Moved>,
+}
+
+impl Resync {
+    /// A re-sync that turned the ratings `before` into `after`, with `changes` between
+    /// them. The lists will be compared with `ranking`, the last finished one, or
+    /// without one, with the ranking an `earlier` re-sync is still waiting to compare
+    /// with; the changes listed are then those since that one's ratings.
+    pub fn new(
+        changes: Vec<RatingChange>,
+        before: Vec<RatedMovie>,
+        after: &[RatedMovie],
+        ranking: Option<Ranking>,
+        earlier: Option<Resync>,
+    ) -> Self {
+        let (previous, baseline, ratings) = match (ranking, earlier) {
+            (Some(ranking), _) => (Some(ranking), before, changes),
+            (
+                None,
+                Some(Resync {
+                    previous: Some(previous),
+                    baseline,
+                    ..
+                }),
+            ) => {
+                let (_, since) = merge(&baseline, after.to_vec());
+                (Some(previous), baseline, since)
+            }
+            _ => (None, before, changes),
+        };
+        Self {
+            ratings,
+            previous,
+            baseline,
+            moved: None,
+        }
+    }
+
+    /// Compares the lists with `ranking`, the first to finish since the re-sync (later
+    /// ones change nothing), as they're shown: without the films `not_interested` in.
+    pub fn finish(&mut self, ranking: &Ranking, not_interested: &BTreeSet<u64>) {
+        let Some(previous) = self.previous.take() else {
+            return;
+        };
+        let shown = |list: &[Ranked]| -> Vec<Ranked> {
+            list.iter()
+                .filter(|r| !not_interested.contains(&r.movie.id))
+                .cloned()
+                .collect()
+        };
+        let moved =
+            |before: &[Ranked], after: &[Ranked]| ranking_changes(&shown(before), &shown(after));
+        self.moved = Some(ListMoves {
+            upcoming: moved(&previous.ranked, &ranking.ranked),
+            recent: moved(&previous.recent, &ranking.recent),
+        });
+    }
+
+    /// How the lists moved, without films in `not_interested` (some may have been
+    /// marked since the lists were compared). `None` until they're compared.
+    pub fn moves(&self, not_interested: &BTreeSet<u64>) -> Option<ListMoves> {
+        let moved = self.moved.as_ref()?;
+        let shown = |list: &[Moved]| -> Vec<Moved> {
+            list.iter()
+                .filter(|m| !not_interested.contains(&m.id))
+                .cloned()
+                .collect()
+        };
+        Some(ListMoves {
+            upcoming: shown(&moved.upcoming),
+            recent: shown(&moved.recent),
+        })
+    }
+
+    /// Whether the lists are still to be compared. When they neither are nor have been
+    /// (see [`Self::moves`]), there was no earlier ranking to compare them with.
+    pub fn is_waiting(&self) -> bool {
+        self.previous.is_some()
+    }
 }

@@ -1,21 +1,16 @@
-//! Where the app keeps its files: settings, imported ratings and the TMDB download
-//! cache, all in the user's app-data folder (`%APPDATA%\movie-match\data` on Windows).
+//! The app's settings, and where it keeps its files: settings, ratings (see
+//! [`movie_match::store`]) and the TMDB download cache, all in the user's app-data
+//! folder (`%APPDATA%\movie-match\data` on Windows).
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
-use movie_match::profile::RatedMovie;
+use movie_match::store::Store;
 use movie_match::tmdb::Region;
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-
-const SETTINGS_FILE: &str = "settings.json";
-const RATINGS_FILE: &str = "ratings.json";
-const NOT_INTERESTED_FILE: &str = "not_interested.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -67,150 +62,26 @@ pub fn system_region() -> Option<Region> {
     sys_locale::get_locale().and_then(|locale| Region::from_locale(&locale))
 }
 
-/// The user's imported ratings. TMDB ids are filled in after the first match, so
-/// later runs skip the title searches.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct SavedRatings {
-    /// Name of the file they were imported from.
-    pub source: String,
-    pub movies: Vec<RatedMovie>,
+/// The store in the app-data folder, created if needed.
+pub fn open_store() -> Result<Store> {
+    let dirs = ProjectDirs::from("", "", "movie-match")
+        .context("could not find a folder to keep app data in")?;
+    let dir = dirs.data_dir();
+    fs::create_dir_all(dir).with_context(|| format!("could not create {}", dir.display()))?;
+    Ok(Store::new(dir))
 }
 
-pub struct Store {
-    dir: PathBuf,
+pub fn cache_dir(store: &Store) -> PathBuf {
+    store.dir().join("cache")
 }
 
-impl Store {
-    pub fn open() -> Result<Self> {
-        let dirs = ProjectDirs::from("", "", "movie-match")
-            .context("could not find a folder to keep app data in")?;
-        let dir = dirs.data_dir().to_path_buf();
-        fs::create_dir_all(&dir).with_context(|| format!("could not create {}", dir.display()))?;
-        Ok(Self { dir })
-    }
-
-    pub fn dir(&self) -> &Path {
-        &self.dir
-    }
-
-    pub fn cache_dir(&self) -> PathBuf {
-        self.dir.join("cache")
-    }
-
-    pub fn load_settings(&self) -> Result<Settings> {
-        Ok(self.load(SETTINGS_FILE)?.unwrap_or_default())
-    }
-
-    pub fn save_settings(&self, settings: &Settings) -> Result<()> {
-        self.save(SETTINGS_FILE, settings)
-    }
-
-    pub fn load_ratings(&self) -> Result<Option<SavedRatings>> {
-        self.load(RATINGS_FILE)
-    }
-
-    pub fn save_ratings(&self, ratings: &SavedRatings) -> Result<()> {
-        self.save(RATINGS_FILE, ratings)
-    }
-
-    /// The TMDB ids of films marked not interested.
-    pub fn load_not_interested(&self) -> Result<BTreeSet<u64>> {
-        Ok(self.load(NOT_INTERESTED_FILE)?.unwrap_or_default())
-    }
-
-    pub fn save_not_interested(&self, films: &BTreeSet<u64>) -> Result<()> {
-        self.save(NOT_INTERESTED_FILE, films)
-    }
-
-    /// Deletes every cached TMDB download. The next ranking downloads them again.
-    pub fn clear_cache(&self) -> Result<()> {
-        let cache = self.cache_dir();
-        match fs::remove_dir_all(&cache) {
-            Err(err) if err.kind() != ErrorKind::NotFound => {
-                Err(err).with_context(|| format!("could not delete {}", cache.display()))
-            }
-            _ => Ok(()),
+/// Deletes every cached TMDB download. The next ranking downloads them again.
+pub fn clear_cache(store: &Store) -> Result<()> {
+    let cache = cache_dir(store);
+    match fs::remove_dir_all(&cache) {
+        Err(err) if err.kind() != ErrorKind::NotFound => {
+            Err(err).with_context(|| format!("could not delete {}", cache.display()))
         }
-    }
-
-    /// `None` if the file doesn't exist. One that can't be understood is an error and is
-    /// moved aside first, as the app then starts without it and the next save would
-    /// otherwise overwrite everything in it.
-    fn load<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>> {
-        let path = self.dir.join(name);
-        match fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str(&text).map(Some).or_else(|err| {
-                let aside = self.dir.join(format!("{name}.bad"));
-                fs::rename(&path, &aside).with_context(|| {
-                    format!("could not read {} or move it aside", path.display())
-                })?;
-                Err(err).with_context(|| {
-                    format!(
-                        "could not read {}, so it was kept as {name}.bad and the app started \
-                         without it",
-                        path.display()
-                    )
-                })
-            }),
-            Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
-            Err(err) => Err(err).with_context(|| format!("could not read {}", path.display())),
-        }
-    }
-
-    fn save<T: Serialize>(&self, name: &str, value: &T) -> Result<()> {
-        let path = self.dir.join(name);
-        let json = serde_json::to_string_pretty(value).context("could not encode app data")?;
-        // Write to a temporary file and rename it, so a crash never leaves half a file.
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, json).with_context(|| format!("could not write {}", tmp.display()))?;
-        fs::rename(&tmp, &path).with_context(|| format!("could not write {}", path.display()))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A store in a fresh, empty folder for one test.
-    fn store(name: &str) -> Store {
-        let dir = std::env::temp_dir().join(format!(
-            "movie-match-test-store-{name}-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create folder");
-        Store { dir }
-    }
-
-    #[test]
-    fn films_not_interested_in_survive_a_restart() {
-        let store = store("not-interested");
-        assert!(store.load_not_interested().expect("no file").is_empty());
-
-        let films = BTreeSet::from([550, 841]);
-        store.save_not_interested(&films).expect("save");
-        let loaded = store.load_not_interested().expect("load");
-        let _ = fs::remove_dir_all(store.dir());
-
-        assert_eq!(loaded, films);
-    }
-
-    #[test]
-    fn a_file_that_cant_be_read_is_kept_aside_not_overwritten() {
-        let store = store("bad-file");
-        let path = store.dir().join(NOT_INTERESTED_FILE);
-        fs::write(&path, "[550, 841").expect("write");
-
-        let err = store.load_not_interested().expect_err("broken JSON");
-        assert!(format!("{err:#}").contains("not_interested.json.bad"));
-        store
-            .save_not_interested(&BTreeSet::from([7]))
-            .expect("save");
-        let kept = fs::read_to_string(store.dir().join("not_interested.json.bad"));
-        let loaded = store.load_not_interested().expect("load");
-        let _ = fs::remove_dir_all(store.dir());
-
-        assert_eq!(kept.expect("kept"), "[550, 841");
-        assert_eq!(loaded, BTreeSet::from([7]));
+        _ => Ok(()),
     }
 }

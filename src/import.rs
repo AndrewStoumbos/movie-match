@@ -2,7 +2,25 @@
 
 use anyhow::{bail, Context, Result};
 
-use crate::profile::RatedMovie;
+use crate::profile::{self, RatedMovie};
+use crate::store::SavedRatings;
+
+/// Parses the ratings file called `name`: movie-match's TOML format for a `.toml`
+/// file, the ratings it saves itself (TMDB matches included) for a `.json` one, and
+/// otherwise a Letterboxd export.
+pub fn parse_ratings(name: &str, text: &str) -> Result<Vec<RatedMovie>> {
+    let name = name.to_ascii_lowercase();
+    if name.ends_with(".toml") {
+        profile::parse_rated_movies(text)
+    } else if name.ends_with(".json") {
+        let saved: SavedRatings =
+            serde_json::from_str(text).context("this isn't a ratings.json saved by Movie Match")?;
+        profile::check_rated_movies(&saved.movies)?;
+        Ok(saved.movies)
+    } else {
+        parse_letterboxd_csv(text)
+    }
+}
 
 /// Parses a Letterboxd `ratings.csv` export (from Settings → Import & Export).
 ///

@@ -4,6 +4,8 @@
 
 use std::collections::BTreeMap;
 
+use serde::Serialize;
+
 use crate::features::{self, Features, FieldWeights};
 use crate::profile::RatedDetails;
 use crate::tmdb::MovieDetails;
@@ -38,7 +40,7 @@ pub struct AudienceShift {
 }
 
 /// The difference [`AudienceShift`] predicts for one movie.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ShiftPrediction {
     /// The user's average difference from the audience.
     pub average: f32,

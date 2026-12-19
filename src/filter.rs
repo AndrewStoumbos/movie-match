@@ -4,6 +4,8 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::Deserialize;
+
 use crate::profile::{RatedMovie, DISLIKED_UP_TO, LIKED_FROM};
 use crate::scoring::Ranked;
 
@@ -42,7 +44,8 @@ impl ListFilter {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ListSort {
     /// Highest score first, the ranking's own order.
     #[default]
@@ -116,7 +119,8 @@ fn release_month(date: &str) -> Option<&str> {
 }
 
 /// Which of the user's ratings to show.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RatingGroup {
     #[default]
     All,
@@ -143,7 +147,8 @@ impl RatingGroup {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RatingSort {
     /// The order of the ratings file.
     #[default]

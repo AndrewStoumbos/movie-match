@@ -12,14 +12,33 @@ Written in Rust. Movie data comes from [TMDB](https://www.themoviedb.org/).
 - **Syncs with Letterboxd:** import your CSV export once, then your username keeps it up
   to date, and it shows how new ratings moved your lists.
 
-It runs as a desktop app or a command-line tool, with an optional server so that people
-using the app don't need a TMDB key.
+It runs as a website on your home network, a desktop app or a command-line tool.
 
 On MovieLens, predicting each user's newest ratings from their older ones, it has a lower
 average error than a baseline, item k-NN and SVD: 1.28 points on the 1–10 scale, against
 1.36 for the best of those. That overall lead depends on the audience score; without it,
 the lead holds only for films with few ratings. See [BENCHMARK.md](BENCHMARK.md) for the
 method and caveats.
+
+## Website
+
+The same screens as the desktop app, on your phone or any browser at home. The server
+does the ranking and keeps your ratings.
+
+```bash
+cargo run --release -p movie-match-server
+```
+
+It needs a TMDB key in `.env` (see [Command line](#command-line)). Open
+http://127.0.0.1:8765 and import your Letterboxd `ratings.csv`, or the desktop app's
+`ratings.json` to bring its TMDB matches along. To reach it from other devices, see
+[Running a Movie Match server](#running-a-movie-match-server).
+
+- It ranks your lists again every day, and picks up new Letterboxd ratings if you add
+  your username under Settings.
+- It's for one person: everyone who opens it sees and changes the same ratings.
+- Your ratings, settings and hidden films are in `data/web/` (`--data-dir`). **Back up
+  that folder**; everything else is downloaded again when needed.
 
 ## Desktop app
 
@@ -82,8 +101,9 @@ before the first run.
 
 ## Running a Movie Match server
 
-A server holds the TMDB API key so people using the app don't need their own. It
-answers only the TMDB requests the app makes and caches the answers for everyone.
+The server is the [website](#website), and also holds the TMDB API key for the desktop
+app, so people using the app don't need their own. For the app it answers only the TMDB
+requests the app makes, and caches the answers for everyone.
 
 ```bash
 cargo run --release -p movie-match-server    # uses TMDB_API_KEY from .env; listens on 127.0.0.1:8765
@@ -93,12 +113,17 @@ Then set **Settings → Movie Match server** in the app to `http://127.0.0.1:876
 the CLI with `--server http://127.0.0.1:8765`.
 
 **On another machine,** such as a home server, add `--listen 0.0.0.0:8765` to accept
-connections from the network, and use that machine's address in the app. There's no login
-or rate limiting yet, so only do this on a network you trust and don't open it to the
-internet. `/health` answers `ok`, for uptime monitors.
+connections from the network, and use that machine's address in the app or a browser.
+There's no login or rate limiting yet, so anyone on that network can change your ratings:
+only do this on a network you trust and don't open it to the internet. Open the website by
+IP address, a one-word name or a home one such as `.local` or `.lan`. Any other name needs
+`--allowed-host`, which keeps other websites from getting in by pointing their own domain
+at it; the desktop app works by any name. `/health` answers
+`ok`, for uptime monitors. In a container, give `--data-dir` a folder that's kept, such as
+a mounted one.
 
-**Updating it:** scoring runs in the app, so most app updates don't need a server update.
-The server does need one when the app starts making a new kind of TMDB request: until
+**Updating it:** the website is part of the server, so it needs an update for anything
+new. The desktop app does its own scoring, so for the app the server only needs one when the app starts making a new kind of TMDB request: until
 then it refuses that request with a 403, and the app says the server needs updating.
 
 ## Command line
@@ -219,11 +244,13 @@ ranking against each other.
 │       ├── main.rs             # window setup
 │       ├── app.rs              # state and screens
 │       ├── jobs.rs             # runs library calls in the background
-│       └── store.rs            # settings, ratings and cache in the app-data folder
-├── server/                     # Movie Match server crate (axum): holds the TMDB key
+│       └── store.rs            # the app's settings and app-data folder
+├── server/                     # Movie Match server crate (axum): website and TMDB key
 │   ├── src/lib.rs              # allowed requests, shared cache, TMDB pass-through
-│   ├── src/main.rs             # command line: --listen, --cache-dir
-│   └── tests/proxy.rs          # against a local TMDB stand-in
+│   ├── src/web.rs              # the website's state, daily ranking and JSON API
+│   ├── src/main.rs             # command line: --listen, --data-dir, --allowed-host, …
+│   ├── web/                    # the pages: plain HTML, CSS and JavaScript
+│   └── tests/                  # both, against local TMDB and Letterboxd stand-ins
 ├── xtask/                      # `cargo dev`: builds and opens the app
 ├── .cargo/config.toml          # the `cargo dev` alias
 ├── src/
@@ -233,6 +260,7 @@ ranking against each other.
 │   ├── import.rs               # Letterboxd ratings.csv import
 │   ├── resync.rs               # re-sync: rating changes and how rankings moved (pure)
 │   ├── letterboxd.rs           # recent ratings from a public Letterboxd RSS feed
+│   ├── store.rs                # the user's saved files: ratings, settings, hidden films
 │   ├── profile.rs              # ratings file + taste profile (liked / disliked)
 │   ├── features.rs             # movie -> field-weighted feature tokens + labels
 │   ├── tfidf.rs                # IDF table, vectors, cosine similarity
@@ -267,6 +295,8 @@ ranking against each other.
 │   ├── import.rs               # Letterboxd CSV parsing
 │   ├── resync.rs               # re-sync merge and ranking changes
 │   ├── letterboxd.rs           # feed parsing, usernames, feed updates
+│   ├── store.rs                # saving, loading and unreadable files
+│   ├── movie_ids.rs            # TMDB links and ids
 │   ├── dates.rs                # release windows and date maths
 │   ├── catalog.rs              # loading the catalog when some ids are gone
 │   ├── discover.rs             # country codes and the discover query
@@ -299,13 +329,13 @@ Done:
 - [x] Benchmark against standard recommenders
 - [x] Filtering and sorting for the lists and your ratings, and hiding films
 - [x] Trailers and where to watch
+- [x] Website for the home network
 
 Next:
 
 - [ ] News links
-- [ ] Release alerts for high-scoring upcoming films (needs ratings and scoring on the
-  server)
-- [ ] Web app, home network only first (a login and rate limiting before it's public)
+- [ ] Release alerts for high-scoring upcoming films
+- [ ] A login and rate limiting, so the website can be used away from home
 
 Maybe later:
 

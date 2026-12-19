@@ -2,9 +2,12 @@
 
 mod common;
 
+use std::collections::BTreeSet;
+
 use common::{movie, Spec};
 use movie_match::profile::RatedMovie;
-use movie_match::resync::{merge, ranking_changes, Moved, RatingChange};
+use movie_match::recommend::{Ranking, Resolved};
+use movie_match::resync::{merge, ranking_changes, summary, Moved, RatingChange, Resync};
 use movie_match::scoring::{Breakdown, Ranked};
 
 fn entry(title: &str, year: u16, rating: f32, tmdb_id: Option<u64>) -> RatedMovie {
@@ -220,4 +223,81 @@ fn same_titled_films_listed_in_another_order_keep_their_own_ids() {
         (changes[0].before, changes[0].after),
         (Some(5.0), Some(9.0))
     );
+}
+
+#[test]
+fn change_summary_counts_each_kind_and_says_when_nothing_changed() {
+    let change = |before, after| RatingChange {
+        title: "A film".into(),
+        year: None,
+        before,
+        after,
+    };
+    let changes = [
+        change(None, Some(8.0)),
+        change(None, Some(6.0)),
+        change(Some(5.0), Some(7.0)),
+        change(Some(4.0), None),
+    ];
+    assert_eq!(summary(&changes), "2 new ratings, 1 re-rated, 1 removed");
+    assert_eq!(summary(&[]), "no ratings changed overall");
+}
+
+fn ranking(upcoming: &[(u64, u8)]) -> Ranking {
+    Ranking {
+        resolved: Resolved::default(),
+        ranked: upcoming
+            .iter()
+            .map(|&(id, score)| ranked(id, &format!("Film {id}"), score))
+            .collect(),
+        recent: Vec::new(),
+    }
+}
+
+#[test]
+fn a_second_resync_before_the_first_is_compared_covers_both() {
+    let first = vec![entry("Arrival", 2016, 8.0, None)];
+    let second = vec![entry("Arrival", 2016, 9.0, None)];
+    let third = vec![
+        entry("Arrival", 2016, 9.0, None),
+        entry("Dune", 2021, 7.0, None),
+    ];
+    let between = |old: &[RatedMovie], new: &[RatedMovie]| merge(old, new.to_vec()).1;
+
+    let one = Resync::new(
+        between(&first, &second),
+        first.clone(),
+        &second,
+        Some(ranking(&[(1, 50), (2, 40)])),
+        None,
+    );
+    // No ranking finished in between.
+    let mut two = Resync::new(between(&second, &third), second, &third, None, Some(one));
+
+    assert_eq!(summary(&two.ratings), "1 new rating, 1 re-rated");
+    assert!(two.is_waiting() && two.moves(&BTreeSet::new()).is_none());
+
+    two.finish(&ranking(&[(1, 60), (2, 45)]), &BTreeSet::new());
+    let moved = two.moves(&BTreeSet::new()).expect("compared");
+    assert_eq!(moved.upcoming.len(), 2);
+    assert!(!two.is_waiting());
+
+    // A film marked not interested since leaves at once, and a later ranking isn't
+    // compared again.
+    two.finish(&ranking(&[(1, 10)]), &BTreeSet::new());
+    let ids: Vec<u64> = two
+        .moves(&BTreeSet::from([1]))
+        .expect("compared")
+        .upcoming
+        .iter()
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(ids, [2]);
+}
+
+#[test]
+fn without_an_earlier_ranking_there_is_nothing_to_compare() {
+    let mut resync = Resync::new(Vec::new(), Vec::new(), &[], None, None);
+    resync.finish(&ranking(&[(1, 60)]), &BTreeSet::new());
+    assert!(!resync.is_waiting() && resync.moves(&BTreeSet::new()).is_none());
 }
