@@ -8,6 +8,8 @@ on:
     types: [labeled]                  # add the "agent:build" label to an issue to start the builder
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]   # every human PR gets an agent review
+  push:
+    branches: [main, master]          # your default branch: refills the caches every PR reads
   workflow_dispatch:                  # used by the pipeline itself to chain build -> review -> fix
     inputs:
       mode:
@@ -30,10 +32,19 @@ permissions:
   id-token: write
 
 concurrency:
-  group: agent-${{ github.event.pull_request.number || inputs.pr_number || github.event.issue.number }}
+  group: agent-${{ github.event.pull_request.number || inputs.pr_number || github.event.issue.number || 'cache' }}
   cancel-in-progress: false
 
 jobs:
+  cache:
+    if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+    uses: AndrewStoumbos/agent-pipeline/.github/workflows/agent-cache.yml@v1
+    with:
+      pipeline_repo: AndrewStoumbos/agent-pipeline
+      pipeline_ref: v1
+    secrets:                          # no Claude credentials: this job never runs an agent
+      PIPELINE_REPO_TOKEN: ${{ secrets.PIPELINE_REPO_TOKEN }}
+
   build:
     if: github.event_name == 'issues' && github.event.label.name == 'agent:build'
     uses: AndrewStoumbos/agent-pipeline/.github/workflows/agent-build.yml@v1
