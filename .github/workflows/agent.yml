@@ -42,7 +42,8 @@ jobs:
     with:
       pipeline_repo: AndrewStoumbos/agent-pipeline
       pipeline_ref: v1
-    secrets: inherit
+    secrets:                          # no Claude credentials: this job never runs an agent
+      PIPELINE_REPO_TOKEN: ${{ secrets.PIPELINE_REPO_TOKEN }}
 
   build:
     if: github.event_name == 'issues' && github.event.label.name == 'agent:build'
