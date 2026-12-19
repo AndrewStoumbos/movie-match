@@ -8,6 +8,7 @@ pub mod dates;
 pub mod evaluate;
 pub mod features;
 pub mod fetch;
+pub mod filter;
 pub mod import;
 pub mod letterboxd;
 pub mod movielens;

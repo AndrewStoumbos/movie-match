@@ -39,6 +39,10 @@ movies the user likes. See README.md for the roadmap.
   average as (n x weighted + 5 x overall) / (n + 5) for n neighbours
   (`OVERALL_SHRINK`), so exactly the overall average with none). `score_detailed` (with
   reasons), `explain` (for `--explain`), `rank`. Pure.
+- `src/filter.rs` browsing only, never changes a score: `filter_list` (title, genre, month,
+  minimum score, hide unusual; keeps each film's place in the whole ranking; the limit
+  applies before sorting, so "top 20 by date" is the 20 best matches) and
+  `filter_ratings` (gives rows, since ratings are edited by row). Pure.
 - `src/shift.rs`  `AudienceShift`: the user's average difference from the audience plus a
   ridge-fitted shift per feature (`RIDGE`, light), solved in feature space by conjugate
   gradient (milliseconds for thousands of ratings; never build the n×n movie matrix).
