@@ -36,16 +36,18 @@ A Windows/macOS/Linux app with the same features as the CLI, no command line nee
 
 Screens:
 - **Upcoming:** upcoming releases ranked for you, with posters, scores, the closest
-  movie you rated and why. Filter by title, show the top 20/50/all, **Reload** (reuse
-  downloads) or **Re-download** (fresh data from TMDB). **Why this score?** opens the
-  full breakdown.
+  movie you rated and why. Filter by title, genre, release month or score, hide films
+  unlike anything you've rated, sort by match, release date or title, and show the top
+  20/50/all. **Reload** (reuse downloads) or **Re-download** (fresh data from TMDB).
+  **Why this score?** opens the full breakdown.
 - **Recent:** the same for films released in the last months, scored mostly from
   their audience score adjusted to your taste.
 - **Search any movie:** search TMDB, pick a result, and see its predicted rating and
   how it was worked out (the CLI's `--explain`). For a movie you've rated, your rating
   is shown next to the prediction, which leaves it out as if you hadn't seen it.
-- **My ratings:** what each rating matched on TMDB. **Fix** a wrong or missing match by
-  pasting the TMDB link or id. **Re-sync from Letterboxd** with a newer `ratings.csv`:
+- **My ratings:** what each rating matched on TMDB. Filter by title or group (liked, in
+  between, disliked, not matched) and sort by rating, title or year. **Fix** a wrong or
+  missing match by pasting the TMDB link or id. **Re-sync from Letterboxd** with a newer `ratings.csv`:
   matches already found (or fixed) are kept, and it shows which ratings are new,
   re-rated or removed, then how each film's score moved on Upcoming and Recent.
   **Sync recent ratings** does the same from your Letterboxd feed (adds and updates
@@ -211,6 +213,7 @@ ranking against each other.
 │   ├── features.rs             # movie -> field-weighted feature tokens + labels
 │   ├── tfidf.rs                # IDF table, vectors, cosine similarity
 │   ├── scoring.rs              # scores, explanations and ranking (pure)
+│   ├── filter.rs               # filtering and sorting the lists and ratings (pure)
 │   ├── shift.rs                # your per-feature difference from the audience (pure)
 │   ├── quality.rs              # track records from cast and crew's earlier films (pure)
 │   ├── dates.rs                # YYYY-MM-DD calendar maths (pure)
@@ -226,6 +229,7 @@ ranking against each other.
 │       └── models.rs           # TMDB response types
 ├── tests/
 │   ├── scoring.rs              # scoring, dislikes, explanations, ranking
+│   ├── filter.rs               # list and ratings filters and sort orders
 │   ├── two_case.rs             # audience shift, track-record nudge, vote blend
 │   ├── quality.rs              # track-record estimates
 │   ├── evaluate.rs             # leave-one-out evaluation

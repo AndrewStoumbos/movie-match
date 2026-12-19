@@ -9,6 +9,7 @@ use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, RichText};
 use movie_match::cache::DiskCache;
 use movie_match::catalog::CatalogOptions;
 use movie_match::fetch::Fetcher;
+use movie_match::filter::{self, ListFilter, ListSort, RatingGroup, RatingSort};
 use movie_match::import;
 use movie_match::letterboxd::{self, LetterboxdClient};
 use movie_match::profile::{self, RatedMovie, DISLIKED_UP_TO, LIKED_FROM};
@@ -35,8 +36,9 @@ enum Tab {
     Settings,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum ShowCount {
+    #[default]
     Top20,
     Top50,
     All,
@@ -61,6 +63,45 @@ impl ShowCount {
         }
     }
 }
+
+/// How Upcoming or Recent is being browsed. Each tab keeps its own.
+#[derive(Default)]
+struct ListView {
+    filter: ListFilter,
+    sort: ListSort,
+    show: ShowCount,
+}
+
+/// How My ratings is being browsed.
+#[derive(Default)]
+struct RatingsView {
+    title: String,
+    group: RatingGroup,
+    sort: RatingSort,
+}
+
+const LIST_SORTS: [(ListSort, &str); 4] = [
+    (ListSort::BestMatch, "Best match"),
+    (ListSort::EarliestRelease, "Earliest release"),
+    (ListSort::LatestRelease, "Latest release"),
+    (ListSort::Title, "Title"),
+];
+
+const RATING_GROUPS: [(RatingGroup, &str); 5] = [
+    (RatingGroup::All, "All ratings"),
+    (RatingGroup::Liked, "Liked (7+)"),
+    (RatingGroup::Between, "In between"),
+    (RatingGroup::Disliked, "Disliked (4 or less)"),
+    (RatingGroup::Unmatched, "Not matched"),
+];
+
+const RATING_SORTS: [(RatingSort, &str); 5] = [
+    (RatingSort::Listed, "File order"),
+    (RatingSort::Highest, "Highest rated"),
+    (RatingSort::Lowest, "Lowest rated"),
+    (RatingSort::Title, "Title"),
+    (RatingSort::Newest, "Newest film"),
+];
 
 enum Notice {
     Info(String),
@@ -116,8 +157,9 @@ pub struct MovieMatchApp {
     ranking_job: Option<Job<Ranking>>,
     /// The step the current ranking job is on, set from its background thread.
     ranking_stage: Arc<Mutex<Option<Stage>>>,
-    filter: String,
-    show: ShowCount,
+    upcoming_view: ListView,
+    recent_view: ListView,
+    ratings_view: RatingsView,
 
     search_query: String,
     /// TMDB's matches for the last search, best first; `None` before any search.
@@ -173,8 +215,9 @@ impl MovieMatchApp {
             ranking: None,
             ranking_job: None,
             ranking_stage: Arc::default(),
-            filter: String::new(),
-            show: ShowCount::Top20,
+            upcoming_view: ListView::default(),
+            recent_view: ListView::default(),
+            ratings_view: RatingsView::default(),
             search_query: String::new(),
             search_results: None,
             search_job: None,
@@ -838,18 +881,6 @@ impl MovieMatchApp {
         });
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.filter)
-                    .hint_text("Filter by title")
-                    .desired_width(220.0),
-            );
-            egui::ComboBox::new("show_count", "")
-                .selected_text(self.show.label())
-                .show_ui(ui, |ui| {
-                    for count in ShowCount::ALL {
-                        ui.selectable_value(&mut self.show, count, count.label());
-                    }
-                });
             if ui
                 .add_enabled(idle, egui::Button::new("Reload"))
                 .on_hover_text("Rank again, reusing downloaded data")
@@ -907,29 +938,31 @@ impl MovieMatchApp {
             ))
             .weak(),
         );
+        ui.add_space(4.0);
+
+        let view = if recent {
+            &mut self.recent_view
+        } else {
+            &mut self.upcoming_view
+        };
+        list_filters(ui, view, list);
         ui.add_space(6.0);
 
-        let filter = self.filter.trim().to_lowercase();
-        let limit = self.show.limit();
+        let shown = filter::filter_list(list, &view.filter, view.sort, view.show.limit());
         egui::ScrollArea::vertical()
+            .id_salt(kind)
             .auto_shrink(false)
             .show(ui, |ui| {
-                let shown = list
-                    .iter()
-                    .filter(|r| filter.is_empty() || r.movie.title.to_lowercase().contains(&filter))
-                    .take(limit);
-                let mut any = false;
-                for (i, ranked) in shown.enumerate() {
-                    any = true;
-                    if movie_card(ui, i + 1, ranked) {
+                for (place, ranked) in &shown {
+                    if movie_card(ui, *place, ranked) {
                         action = Some(Action::Explain(ranked.movie.id));
                     }
                 }
-                if !any {
+                if shown.is_empty() {
                     if list.is_empty() {
                         ui.label(format!("No {kind} releases found."));
                     } else {
-                        ui.label(format!("No {kind} movies match that filter."));
+                        ui.label(format!("No {kind} movies match these filters."));
                     }
                 }
             });
@@ -1097,6 +1130,25 @@ impl MovieMatchApp {
         let checking = self.checking.is_some();
         let editing = &mut self.editing;
 
+        let view = &mut self.ratings_view;
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut view.title)
+                    .hint_text("Filter by title")
+                    .desired_width(220.0),
+            );
+            choice(ui, "rating_group", &mut view.group, &RATING_GROUPS);
+            ui.label("Sort by");
+            choice(ui, "rating_sort", &mut view.sort, &RATING_SORTS);
+        });
+        let rows = filter::filter_ratings(movies, &view.title, view.group, view.sort, |id| {
+            matched.get(&id).map(|m| m.release_date.as_str())
+        });
+        if rows.len() < movies.len() {
+            ui.label(RichText::new(format!("{} of {} shown", rows.len(), movies.len())).weak());
+        }
+        ui.add_space(6.0);
+
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(ui, |ui| {
@@ -1111,7 +1163,8 @@ impl MovieMatchApp {
                         ui.label("");
                         ui.end_row();
 
-                        for (row, movie) in movies.iter().enumerate() {
+                        for row in rows {
+                            let movie = &movies[row];
                             ui.label(rated_title(movie));
                             ui.label(format!("{}/10", rating_text(movie.rating())));
                             match movie.tmdb_id {
@@ -1450,9 +1503,112 @@ fn section(ui: &mut egui::Ui, title: &str, add_contents: impl FnOnce(&mut egui::
     ui.add_space(10.0);
 }
 
-/// One ranked movie. Returns `true` when "Why this score?" was clicked.
-/// One ranked movie. With `recent`, the audience score is always mentioned (or that
-/// there isn't one yet); upcoming films only show it when early votes exist.
+/// A dropdown picking one of `options`, each a value and its label.
+fn choice<T: Copy + PartialEq>(ui: &mut egui::Ui, id: &str, value: &mut T, options: &[(T, &str)]) {
+    let label = options
+        .iter()
+        .find(|(option, _)| option == value)
+        .map_or("", |(_, label)| label);
+    egui::ComboBox::new(id, "")
+        .selected_text(label)
+        .show_ui(ui, |ui| {
+            for (option, label) in options {
+                ui.selectable_value(value, *option, *label);
+            }
+        });
+}
+
+/// The filter and sort controls above Upcoming or Recent, offering the genres and
+/// months that `list` has.
+fn list_filters(ui: &mut egui::Ui, view: &mut ListView, list: &[Ranked]) {
+    ui.horizontal_wrapped(|ui| {
+        let filter = &mut view.filter;
+        ui.add(
+            egui::TextEdit::singleline(&mut filter.title)
+                .hint_text("Filter by title")
+                .desired_width(180.0),
+        );
+
+        let genres = filter::genres(list);
+        let picked = genres.iter().find(|(id, _)| Some(*id) == filter.genre);
+        egui::ComboBox::new("genre", "")
+            .selected_text(match (filter.genre, picked) {
+                (None, _) => "Any genre",
+                (Some(_), Some((_, name))) => name,
+                // Picked before a new ranking that has none.
+                (Some(_), None) => "No longer listed",
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut filter.genre, None, "Any genre");
+                for (id, name) in &genres {
+                    ui.selectable_value(&mut filter.genre, Some(*id), name);
+                }
+            });
+
+        egui::ComboBox::new("month", "")
+            .selected_text(
+                filter
+                    .month
+                    .as_deref()
+                    .map_or_else(|| "Any month".to_string(), month_text),
+            )
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut filter.month, None, "Any month");
+                for month in filter::months(list) {
+                    let text = month_text(&month);
+                    ui.selectable_value(&mut filter.month, Some(month), text);
+                }
+            });
+
+        ui.label("Score from");
+        ui.add(egui::DragValue::new(&mut filter.min_score).range(0..=100));
+        ui.checkbox(&mut filter.hide_unusual, "Hide unusual")
+            .on_hover_text(
+                "Leaves out films unlike anything you've rated, whose scores are rougher",
+            );
+
+        ui.label("Sort by");
+        choice(ui, "list_sort", &mut view.sort, &LIST_SORTS);
+        egui::ComboBox::new("show_count", "")
+            .selected_text(view.show.label())
+            .show_ui(ui, |ui| {
+                for count in ShowCount::ALL {
+                    ui.selectable_value(&mut view.show, count, count.label());
+                }
+            });
+        if view.filter != ListFilter::default() && ui.button("Clear filters").clicked() {
+            view.filter = ListFilter::default();
+        }
+    });
+}
+
+/// `December 2026` for `2026-12`; anything else unchanged.
+fn month_text(month: &str) -> String {
+    const NAMES: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    month
+        .split_once('-')
+        .and_then(|(year, number)| {
+            let name = NAMES.get(number.parse::<usize>().ok()?.checked_sub(1)?)?;
+            Some(format!("{name} {year}"))
+        })
+        .unwrap_or_else(|| month.to_string())
+}
+
+/// One ranked movie, with its place in the whole ranking. Returns `true` when "Why
+/// this score?" was clicked.
 fn movie_card(ui: &mut egui::Ui, position: usize, ranked: &Ranked) -> bool {
     let mut explain = false;
     egui::Frame::group(ui.style())
@@ -2092,7 +2248,9 @@ fn apply_resolved_ids(movies: &mut [RatedMovie], ids: &[Option<u64>]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_resolved_ids, change_summary, parse_tmdb_id, shorten, thousands};
+    use super::{
+        apply_resolved_ids, change_summary, month_text, parse_tmdb_id, shorten, thousands,
+    };
     use movie_match::profile::RatedMovie;
     use movie_match::resync::RatingChange;
 
@@ -2182,5 +2340,13 @@ mod tests {
             "2 new ratings, 1 re-rated, 1 removed"
         );
         assert_eq!(change_summary(&[]), "no ratings changed overall");
+    }
+
+    #[test]
+    fn months_are_named_and_odd_ones_left_alone() {
+        assert_eq!(month_text("2026-12"), "December 2026");
+        assert_eq!(month_text("2027-01"), "January 2027");
+        assert_eq!(month_text("2027-00"), "2027-00");
+        assert_eq!(month_text("soon"), "soon");
     }
 }
