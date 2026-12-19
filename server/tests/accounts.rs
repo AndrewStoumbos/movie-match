@@ -3,17 +3,8 @@
 mod common;
 
 use axum::http::StatusCode;
-use common::{cookie, http, read, Site, CSV, PASSWORD, PUBLIC};
+use common::{cookie, from_internet, http, read, Site, CSV, PASSWORD, PUBLIC};
 use serde_json::{json, Value};
-
-/// The headers the proxy sends on for a visitor from the internet.
-fn from_internet(address: &str) -> [(&str, &str); 3] {
-    [
-        ("host", PUBLIC),
-        ("x-forwarded-for", address),
-        ("x-forwarded-proto", "https"),
-    ]
-}
 
 fn credentials(name: &str, password: &str) -> Value {
     json!({ "name": name, "password": password })

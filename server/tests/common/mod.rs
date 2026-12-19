@@ -193,6 +193,13 @@ impl Inbox {
         panic!("only {} emails", self.count());
     }
 
+    /// Checks that `count` emails arrive, and no more.
+    pub async fn settles_at(&self, count: usize) {
+        self.wait_for(count).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(self.count(), count);
+    }
+
     /// The code in the newest email to `address`.
     pub fn code(&self, address: &str) -> String {
         let emails = self.emails.lock().expect("emails");
@@ -225,6 +232,15 @@ async fn receive(stream: TcpStream, emails: Arc<Mutex<Vec<String>>>) -> std::io:
 
 /// The name the website has on the internet in these tests.
 pub const PUBLIC: &str = "movies.example.com";
+
+/// The headers the proxy sends on for a visitor from the internet.
+pub fn from_internet(address: &str) -> [(&str, &str); 3] {
+    [
+        ("host", PUBLIC),
+        ("x-forwarded-for", address),
+        ("x-forwarded-proto", "https"),
+    ]
+}
 
 pub const PASSWORD: &str = "correct horse battery";
 

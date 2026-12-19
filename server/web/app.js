@@ -1012,7 +1012,8 @@ function signInPage({ first, codes }) {
         h("h1", {}, "Choose a new password"),
         soft(
           `If ${name.value.trim()} is an account with an email address, we sent a code there. It works for 10 ` +
-            "minutes. A new password signs you out on your other devices.",
+            "minutes. If none comes, the owner of this site can send you a link instead. A new password signs you out " +
+            "on your other devices.",
         ),
         codeForm(sent, { text: "Save and sign in", resend: ask, done: startOver, isReset: true, back: back() }),
       );

@@ -3,7 +3,7 @@
 mod common;
 
 use axum::http::StatusCode;
-use common::{cookie, read, Inbox, Site, PASSWORD, PUBLIC};
+use common::{cookie, from_internet, read, Inbox, Site, PASSWORD};
 use serde_json::{json, Value};
 
 const EMAIL: &str = "owner@example.com";
@@ -174,20 +174,122 @@ async fn a_forgotten_password_is_changed_with_a_code() {
     assert_eq!(site.get_as(&session, "state").await.0, StatusCode::OK);
     assert_eq!(site.get("state").await.0, StatusCode::UNAUTHORIZED);
     assert_eq!(site.sign_in(PASSWORD).await.0, StatusCode::FORBIDDEN);
+}
 
-    // A stranger can't fill someone's inbox, or stop their sign-in codes that way.
-    for i in 0..8 {
-        let address = format!("203.0.113.{i}");
-        let away = [("host", PUBLIC), ("x-forwarded-for", address.as_str())];
-        site.send("forgot", &json!({ "name": "owner" }), &away)
-            .await;
+#[tokio::test]
+async fn strangers_cant_use_up_someones_codes_or_fill_their_inbox() {
+    let inbox = Inbox::open().await;
+    let site = Site::with_codes("codes-flood", &inbox).await;
+    let sent = inbox.count();
+    let forgot = async |address: &str| {
+        let body = json!({ "name": "owner" });
+        site.send("forgot", &body, &from_internet(address)).await
+    };
+    for _ in 0..8 {
+        let answer = forgot("203.0.113.1").await;
+        assert_eq!(answer.status().as_u16(), 200, "doesn't tell");
     }
-    // The sign-up and the first one counted too.
-    inbox.wait_for(sent + 4).await;
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    assert_eq!(inbox.count(), sent + 4);
-    let (_, next) = site.sign_in("remembered now").await;
+    inbox.settles_at(sent + 5).await;
+    forgot("203.0.113.2").await;
+    inbox.settles_at(sent + 6).await;
+
+    // Many strangers together stop it only for the internet.
+    for i in 10..30 {
+        forgot(&format!("203.0.113.{i}")).await;
+    }
+    inbox.settles_at(sent + 20).await;
+    site.step("forgot", json!({ "name": "owner" })).await;
+    inbox.settles_at(sent + 21).await;
+
+    // Nor do they stop the owner signing in, or new people signing up.
+    let (_, next) = site.sign_in(PASSWORD).await;
     site.type_in(&next, &inbox.code(EMAIL)).await;
+    let body = sign_up(&site, "friend", "friend@example.com");
+    assert_eq!(site.step("sign-up", body).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn sign_in_codes_are_limited_per_account() {
+    let inbox = Inbox::open().await;
+    let site = Site::with_codes("codes-many", &inbox).await;
+    let sent = inbox.count();
+    for _ in 0..10 {
+        assert_eq!(site.sign_in(PASSWORD).await.0, StatusCode::OK);
+    }
+    let (status, _) = site.sign_in(PASSWORD).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(inbox.count(), sent + 10);
+}
+
+#[tokio::test]
+async fn one_account_can_try_only_a_few_addresses() {
+    let inbox = Inbox::open().await;
+    let site = Site::with_codes("codes-addresses", &inbox).await;
+    let sent = inbox.count();
+    let change = async |i: u32| {
+        let body = json!({ "password": PASSWORD, "email": format!("stranger{i}@example.com") });
+        site.post("account/email", body.to_string()).await.0
+    };
+    for i in 0..5 {
+        assert_eq!(change(i).await, StatusCode::OK);
+    }
+    assert_eq!(change(5).await, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(inbox.count(), sent + 5);
+}
+
+#[tokio::test]
+async fn sign_up_emails_are_limited_per_address_visitor_and_site() {
+    let inbox = Inbox::open().await;
+    let site = Site::with_codes("codes-sign-ups", &inbox).await;
+    let sent = inbox.count();
+    let sign_up = async |visitor: u32, email: String| {
+        let visitor = format!("203.0.113.{visitor}");
+        let body = sign_up(&site, "friend", &email);
+        let answer = site.send("sign-up", &body, &from_internet(&visitor)).await;
+        answer.status().as_u16()
+    };
+    for visitor in 0..5 {
+        assert_eq!(sign_up(visitor, "victim@example.com".into()).await, 200);
+    }
+    let again = sign_up(5, "Victim@Example.com".into()).await;
+    assert_eq!(again, 429, "one address, whatever the case");
+
+    for i in 0..10 {
+        assert_eq!(sign_up(9, format!("a{i}@example.com")).await, 200);
+    }
+    assert_eq!(sign_up(9, "a10@example.com".into()).await, 429);
+
+    // The owner's own sign-up was the first of the site's 200.
+    let left = 200 - (inbox.count() - sent) - 1;
+    for i in 0..left {
+        let visitor = 20 + i as u32 / 10;
+        assert_eq!(sign_up(visitor, format!("b{i}@example.com")).await, 200);
+    }
+    assert_eq!(sign_up(99, "late@example.com".into()).await, 429);
+    assert_eq!(inbox.count(), sent + 199);
+
+    // People with an account carry on.
+    let (_, next) = site.sign_in(PASSWORD).await;
+    site.type_in(&next, &inbox.code(EMAIL)).await;
+    let body = json!({ "password": PASSWORD, "email": "new@example.com" });
+    let (status, _) = site.post("account/email", body.to_string()).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn sign_ups_whose_email_fails_still_count_for_the_visitor() {
+    let inbox = Inbox::open().await;
+    let site = Site::with_codes("codes-failing", &inbox).await;
+    inbox.break_it();
+    let away = from_internet("203.0.113.9");
+    let mut answers = Vec::new();
+    for i in 0..11 {
+        let body = sign_up(&site, "friend", &format!("a{i}@example.com"));
+        let answer = site.send("sign-up", &body, &away).await;
+        answers.push(answer.status().as_u16());
+    }
+    assert_eq!(answers[..10], [503; 10]);
+    assert_eq!(answers[10], 429);
 }
 
 #[tokio::test]

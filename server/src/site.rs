@@ -46,11 +46,19 @@ const SIGN_UPS_PER_ADDRESS: (u32, Duration) = (10, DAY);
 /// Codes sent per account to people who knew its password.
 const CODES_PER_ACCOUNT: (u32, Duration) = (10, Duration::from_secs(60 * 60));
 
-/// Emails sent to one address, and in all, for people who haven't shown it's theirs. Only
-/// those count, so nobody can use up someone's sign-in codes, or the mail server's own
-/// limit, or fill a stranger's inbox.
+/// Emails sent to an address nobody has shown is theirs, so strangers' inboxes aren't
+/// filled, and addresses an account may try out.
 const UNPROVEN_PER_EMAIL: (u32, Duration) = (5, DAY);
-const UNPROVEN_IN_ALL: (u32, Duration) = (200, DAY);
+const NEW_EMAILS_PER_ACCOUNT: (u32, Duration) = (5, DAY);
+
+/// Emails sent for sign-ups in all, to stay within the mail server's own limit. Nothing
+/// that people with an account do counts, so they're never stopped by it.
+const SIGN_UP_EMAILS: (u32, Duration) = (200, DAY);
+
+/// Codes for a forgotten password, per account: for one visitor, and from the internet as
+/// a whole. One stranger can't use up the second.
+const FORGOTTEN_PER_VISITOR: (u32, Duration) = (5, DAY);
+const FORGOTTEN_PER_ACCOUNT: (u32, Duration) = (20, DAY);
 
 /// The largest body of a request from someone not signed in.
 const MAX_FORM: usize = 4 * 1024;
@@ -81,7 +89,10 @@ pub struct Site {
     codes: Codes,
     codes_by_account: Limiter<u64>,
     unproven_by_email: Limiter<String>,
-    unproven: Limiter<()>,
+    new_emails_by_account: Limiter<u64>,
+    sign_up_emails: Limiter<()>,
+    forgotten_by_visitor: Limiter<(Option<IpAddr>, u64)>,
+    forgotten_by_account: Limiter<u64>,
 }
 
 /// What comes after a name and password, or a code.
@@ -116,7 +127,10 @@ impl Site {
             codes: Codes::default(),
             codes_by_account: Limiter::new(CODES_PER_ACCOUNT.0, CODES_PER_ACCOUNT.1),
             unproven_by_email: Limiter::new(UNPROVEN_PER_EMAIL.0, UNPROVEN_PER_EMAIL.1),
-            unproven: Limiter::new(UNPROVEN_IN_ALL.0, UNPROVEN_IN_ALL.1),
+            new_emails_by_account: Limiter::new(NEW_EMAILS_PER_ACCOUNT.0, NEW_EMAILS_PER_ACCOUNT.1),
+            sign_up_emails: Limiter::new(SIGN_UP_EMAILS.0, SIGN_UP_EMAILS.1),
+            forgotten_by_visitor: Limiter::new(FORGOTTEN_PER_VISITOR.0, FORGOTTEN_PER_VISITOR.1),
+            forgotten_by_account: Limiter::new(FORGOTTEN_PER_ACCOUNT.0, FORGOTTEN_PER_ACCOUNT.1),
         }))
     }
 
@@ -236,21 +250,14 @@ impl Site {
         result
     }
 
-    /// Whether another email may go to `to` for someone who hasn't shown it's theirs.
-    fn may_send_unproven(&self, to: &Address) -> bool {
+    /// Counts an email to an address nobody has shown is theirs yet.
+    fn count_unproven(&self, to: &Address) -> Result<(), Failure> {
         let to = to.to_string().to_ascii_lowercase();
-        self.unproven_by_email.allow(to) && self.unproven.allow(())
-    }
-
-    /// Sends a code to an address nobody has shown is theirs yet.
-    async fn send_first_code(&self, to: &Address, purpose: Purpose) -> Result<Step, Failure> {
-        if !self.may_send_unproven(to) {
-            return Err(Failure(
-                StatusCode::TOO_MANY_REQUESTS,
-                "Too many codes were sent there. Try again tomorrow.".into(),
-            ));
-        }
-        self.send_code(to, purpose).await
+        let allowed = self.unproven_by_email.allow(to);
+        limited(
+            allowed,
+            "Too many codes were sent there. Try again tomorrow.",
+        )
     }
 
     async fn send_code(&self, to: &Address, purpose: Purpose) -> Result<Step, Failure> {
@@ -295,7 +302,9 @@ impl Site {
             ));
         }
         let next = self.start_account(body).await;
-        if next.is_err() {
+        // An email that couldn't be sent still counts, as it does for the whole site.
+        let unsent = StatusCode::SERVICE_UNAVAILABLE;
+        if next.as_ref().is_err_and(|failure| failure.0 != unsent) {
             self.sign_ups.give_back(&visitor.address);
         }
         next
@@ -309,13 +318,18 @@ impl Site {
         let password = self.accounts.check_new(&name, &body.password, most).await?;
         match email {
             Some(to) => {
+                self.count_unproven(&to)?;
+                limited(
+                    self.sign_up_emails.allow(()),
+                    "This site can't take on more accounts today. Try again tomorrow.",
+                )?;
                 let email = to.to_string();
                 let purpose = Purpose::SignUp {
                     name,
                     password,
                     email,
                 };
-                self.send_first_code(&to, purpose).await
+                self.send_code(&to, purpose).await
             }
             None => Ok(Step::SignedIn(self.create(&name, password, None)?)),
         }
@@ -342,12 +356,10 @@ impl Site {
             email: known,
         } = proven;
         if let Some(known) = known {
-            if !self.codes_by_account.allow(id) {
-                return Err(Failure(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "Too many codes were sent. Try again in an hour.".into(),
-                ));
-            }
+            limited(
+                self.codes_by_account.allow(id),
+                "Too many codes were sent. Try again in an hour.",
+            )?;
             let purpose = Purpose::SignIn {
                 id,
                 password,
@@ -368,25 +380,33 @@ impl Site {
     /// Sends a code to an account's new address, which it has once that's typed in.
     async fn give_email(&self, id: u64, password: String, email: &str) -> Result<Step, Failure> {
         let to = address(email)?;
+        limited(
+            self.new_emails_by_account.allow(id),
+            "You've tried too many addresses. Try again tomorrow.",
+        )?;
+        self.count_unproven(&to)?;
         let purpose = Purpose::SignIn {
             id,
             password,
             new_email: Some(to.to_string()),
         };
-        self.send_first_code(&to, purpose).await
+        self.send_code(&to, purpose).await
     }
 
     /// Sends a code for choosing a new password to the account called `name`. The answer
     /// is the same, and as quick, if there's no such account or it can't be sent one.
-    fn forgot(&self, name: &str) -> Step {
+    fn forgot(&self, visitor: &Visitor, name: &str) -> Step {
         let id = self.accounts.id_of(name);
         let to = id.and_then(|id| address(&self.accounts.email(id)?).ok());
         let id = id.filter(|_| to.is_some());
         let purpose = Purpose::Reset { id };
         let (subject, warning) = words(&purpose);
         let (token, code) = self.codes.start(purpose);
-        if let (Some(mailer), Some(to)) = (self.mailer.clone(), to) {
-            if self.may_send_unproven(&to) {
+        if let (Some(mailer), Some(id), Some(to)) = (self.mailer.clone(), id, to) {
+            let allowed = self.forgotten_by_visitor.allow((visitor.address, id))
+                // Nobody on the internet can use it up for someone at home.
+                && (!visitor.outside || self.forgotten_by_account.allow(id));
+            if allowed {
                 tokio::spawn(async move {
                     if let Err(err) = mailer.send(&to, subject, letter(&code, warning)).await {
                         eprintln!("warning: {err:#}");
@@ -488,6 +508,12 @@ fn letter(code: &str, warning: &str) -> String {
          Type it in where you asked for it, within 10 minutes. Never give it to anyone.\n\n\
          If you didn't ask for it, {warning}\n"
     )
+}
+
+/// Refuses something done too often, saying `why`.
+fn limited(allowed: bool, why: &str) -> Result<(), Failure> {
+    let refused = || Failure(StatusCode::TOO_MANY_REQUESTS, why.into());
+    allowed.then_some(()).ok_or_else(refused)
 }
 
 fn too_many_tries() -> Failure {
@@ -754,7 +780,7 @@ async fn forgot(
     Json(body): Json<ForgotBody>,
 ) -> Result<Response, Failure> {
     site.count_try(&visitor)?;
-    next_answer(&visitor, site.forgot(&body.name))
+    next_answer(&visitor, site.forgot(&visitor, &body.name))
 }
 
 async fn sign_out(

@@ -123,10 +123,10 @@ README.md for the roadmap.
   Ranks + syncs accounts used lately every day. Signing in is in steps (`Step`): with a
   `Mailer`, a right password only gets a code sent, and `finish_code` starts the session.
   An account with an email never signs in without one, even with no mailer. An email is
-  saved only once a code sent there was typed in. Emails to addresses nobody has proven
-  are theirs go through `may_send_unproven`, sign-in codes don't, so strangers can't block
-  them. `forgot` answers the same whether or not the account exists. A reset link also
-  forgets the email, for people who lost it.
+  saved only once a code sent there was typed in. Each kind of email has its own limit,
+  so strangers can't use up anyone's sign-in or forgotten-password codes; only sign-ups
+  count towards the site-wide one. `forgot` answers the same whether or not the account
+  exists. A reset link also forgets the email, for people who lost it.
 - `server/src/codes.rs` `Codes`: codes waiting to be typed in and their `Purpose`, in
   memory, by a token only the asking browser has.
 - `server/src/mail.rs` `Mailer`: SMTP over TLS from `SMTP_*`. Never log its password.
