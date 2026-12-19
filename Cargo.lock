@@ -2409,6 +2409,7 @@ dependencies = [
  "anyhow",
  "axum",
  "clap",
+ "futures",
  "movie-match",
  "reqwest",
  "serde",

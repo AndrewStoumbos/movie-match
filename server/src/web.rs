@@ -1023,9 +1023,11 @@ async fn save_settings(
     if let Some(problem) = settings.problem() {
         return Err(Failure::bad(problem));
     }
-    web.store.save_settings(&settings)?;
+    // Saved under the lock, like every other file, so two saves at once can't leave the
+    // file with one's settings and the server with the other's.
     let mut guard = web.data();
     let data = &mut *guard;
+    web.store.save_settings(&settings)?;
     let lists_changed = Settings {
         letterboxd_username: data.settings.letterboxd_username.clone(),
         ..settings.clone()
