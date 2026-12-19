@@ -39,7 +39,8 @@ Screens:
   movie you rated and why. Filter by title, genre, release month or score, hide films
   unlike anything you've rated, sort by match, release date or title, and show the top
   20/50/all. **Reload** (reuse downloads) or **Re-download** (fresh data from TMDB).
-  **Why this score?** opens the full breakdown.
+  **Why this score?** opens the full breakdown. **Not interested** hides a film from
+  your lists; **Show not interested** brings it back.
 - **Recent:** the same for films released in the last months, scored mostly from
   their audience score adjusted to your taste.
 - **Search any movie:** search TMDB, pick a result, and see its predicted rating and

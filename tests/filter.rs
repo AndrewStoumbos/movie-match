@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::collections::BTreeSet;
+
 use common::{movie, Spec, COMEDY, DRAMA, HORROR};
 use movie_match::filter::{
     filter_list, filter_ratings, genres, months, ListFilter, ListSort, RatingGroup, RatingSort,
@@ -58,7 +60,7 @@ fn list() -> Vec<Ranked> {
 
 /// Each shown film as (place in the whole list, title).
 fn shown(filter: ListFilter, sort: ListSort, limit: usize) -> Vec<(usize, String)> {
-    filter_list(&list(), &filter, sort, limit)
+    filter_list(&list(), &BTreeSet::new(), &filter, sort, limit)
         .into_iter()
         .map(|(place, r)| (place, r.movie.title.clone()))
         .collect()
@@ -109,6 +111,37 @@ fn sorting_by_date_puts_undated_films_last_both_ways() {
 fn the_limit_keeps_the_best_matches_whatever_the_order() {
     let top = shown(ListFilter::default(), ListSort::Title, 2);
     assert_eq!(top, [(2, "amber".into()), (1, "Night Train".into())]);
+}
+
+#[test]
+fn films_not_interested_in_take_no_place_and_show_only_on_their_own() {
+    let mut list = list();
+    for (id, ranked) in (1..).zip(&mut list) {
+        ranked.movie.id = id;
+    }
+    // 2 is "amber"; 99 isn't in this list.
+    let not_interested = BTreeSet::from([2, 99]);
+    let shown = |filter: &ListFilter, limit| -> Vec<(usize, u64)> {
+        filter_list(&list, &not_interested, filter, ListSort::BestMatch, limit)
+            .into_iter()
+            .map(|(place, r)| (place, r.movie.id))
+            .collect()
+    };
+
+    assert_eq!(
+        shown(&ListFilter::default(), usize::MAX),
+        [(1, 1), (2, 3), (3, 4)]
+    );
+    assert_eq!(
+        shown(&ListFilter::default(), 2),
+        [(1, 1), (2, 3)],
+        "a hidden film doesn't use up the top 2"
+    );
+    let hidden = ListFilter {
+        not_interested: true,
+        ..ListFilter::default()
+    };
+    assert_eq!(shown(&hidden, usize::MAX), [(1, 2)]);
 }
 
 #[test]

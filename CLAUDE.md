@@ -41,7 +41,8 @@ movies the user likes. See README.md for the roadmap.
   reasons), `explain` (for `--explain`), `rank`. Pure.
 - `src/filter.rs` browsing only, never changes a score: `filter_list` (title, genre, month,
   minimum score, hide unusual; keeps each film's place in the whole ranking; the limit
-  applies before sorting, so "top 20 by date" is the 20 best matches) and
+  applies before sorting, so "top 20 by date" is the 20 best matches; films marked not
+  interested are left out before places are counted, and don't affect scoring) and
   `filter_ratings` (gives rows, since ratings are edited by row). Pure.
 - `src/shift.rs`  `AudienceShift`: the user's average difference from the audience plus a
   ridge-fitted shift per feature (`RIDGE`, light), solved in feature space by conjugate
@@ -85,7 +86,7 @@ movies the user likes. See README.md for the roadmap.
 - `tests/`        integration tests; builders in `tests/common/`, JSON in `tests/fixtures/`
 - `app/`          desktop app crate `movie-match-app` (eframe/egui), binary `movie-match`.
   `app.rs` screens, `jobs.rs` background tasks, `store.rs` files in the app-data folder
-  (settings incl. API key, ratings with found TMDB ids, cache). UI only: logic goes in
+  (settings incl. API key, ratings with found TMDB ids, films not interested in, cache). UI only: logic goes in
   the library. Icon: `app/assets/make-icon.ps1` draws `icon.png` (window) and `icon.ico`
   (embedded in the exe by `app/build.rs` via winresource); edit the script, not the images.
 

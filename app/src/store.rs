@@ -1,6 +1,7 @@
 //! Where the app keeps its files: settings, imported ratings and the TMDB download
 //! cache, all in the user's app-data folder (`%APPDATA%\movie-match\data` on Windows).
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -14,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 const SETTINGS_FILE: &str = "settings.json";
 const RATINGS_FILE: &str = "ratings.json";
+const NOT_INTERESTED_FILE: &str = "not_interested.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -105,6 +107,15 @@ impl Store {
 
     pub fn save_ratings(&self, ratings: &SavedRatings) -> Result<()> {
         self.save(RATINGS_FILE, ratings)
+    }
+
+    /// The TMDB ids of films marked not interested.
+    pub fn load_not_interested(&self) -> Result<BTreeSet<u64>> {
+        Ok(self.load(NOT_INTERESTED_FILE)?.unwrap_or_default())
+    }
+
+    pub fn save_not_interested(&self, films: &BTreeSet<u64>) -> Result<()> {
+        self.save(NOT_INTERESTED_FILE, films)
     }
 
     /// Deletes every cached TMDB download. The next ranking downloads them again.
