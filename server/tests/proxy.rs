@@ -10,7 +10,8 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
 use movie_match::cache::DiskCache;
-use movie_match::tmdb::{is_not_found, TmdbClient};
+use movie_match::fetch::Fetcher;
+use movie_match::tmdb::{is_not_found, Region, TmdbClient};
 use movie_match_server::{router, Server};
 
 const SERVER_KEY: &str = "server-test-key";
@@ -31,8 +32,8 @@ async fn serve(app: Router) -> SocketAddr {
     addr
 }
 
-/// A stand-in TMDB with movie 7, a search that names its one result after the query,
-/// and nothing else, plus a Movie Match server in front of it caching in
+/// A stand-in TMDB with movie 7, a trailer and a service for any movie, a search that
+/// names its one result after the query, and nothing else, plus a Movie Match server in front of it caching in
 /// `cache_dir`. Returns the server's URL and what TMDB saw.
 async fn start(cache_dir: Option<&std::path::Path>) -> (String, Arc<Seen>) {
     let seen = Arc::new(Seen::default());
@@ -50,6 +51,20 @@ async fn start(cache_dir: Option<&std::path::Path>) -> (String, Arc<Seen>) {
                     }
                 },
             ),
+        )
+        .route(
+            "/movie/{id}/videos",
+            get(|State(seen): State<Arc<Seen>>| async move {
+                seen.requests.fetch_add(1, Ordering::SeqCst);
+                r#"{"id":7,"results":[{"key":"abc","name":"Trailer","site":"YouTube","type":"Trailer"}]}"#
+            }),
+        )
+        .route(
+            "/movie/{id}/watch/providers",
+            get(|State(seen): State<Arc<Seen>>| async move {
+                seen.requests.fetch_add(1, Ordering::SeqCst);
+                r#"{"id":7,"results":{"US":{"flatrate":[{"provider_name":"Netflix"}]}}}"#
+            }),
         )
         .route(
             "/search/movie",
@@ -125,6 +140,27 @@ async fn the_app_gets_movies_without_a_key_and_repeats_come_from_the_cache() {
 }
 
 #[tokio::test]
+async fn trailers_and_services_come_through_the_server() {
+    let dir = temp_dir("watch");
+    let (url, seen) = start(Some(&dir)).await;
+
+    for _ in 0..2 {
+        // No cache of its own, so the repeat reaches the server.
+        let fetcher = Fetcher::new(TmdbClient::via_server_using(http(), &url), None);
+        let info = fetcher.watch_info(7).await.expect("watch info");
+        assert_eq!(info.services(Region::US), [("Stream", vec!["Netflix"])]);
+        assert!(info.trailer.is_some());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(
+        seen.requests.load(Ordering::SeqCst),
+        2,
+        "one request each, then cached"
+    );
+}
+
+#[tokio::test]
 async fn tmdb_404s_pass_through_uncached() {
     let dir = temp_dir("not-found");
     let (url, seen) = start(Some(&dir)).await;
@@ -156,7 +192,9 @@ async fn requests_the_app_never_makes_are_refused() {
         // Paths it doesn't use.
         "/tmdb/account/1",
         "/tmdb/movie/upcoming",
-        "/tmdb/movie/7/videos",
+        "/tmdb/movie/7/reviews",
+        "/tmdb/movie/7/watch",
+        "/tmdb/movie/abc/videos",
         "/tmdb/movie/abc",
         // Parameters it doesn't send, or sends only with one value, or only once.
         "/tmdb/movie/7?append_to_response=images,videos,reviews",
@@ -164,6 +202,8 @@ async fn requests_the_app_never_makes_are_refused() {
         "/tmdb/movie/popular?page=1&page=2",
         "/tmdb/discover/movie?sort_by=revenue.desc",
         "/tmdb/person/3/movie_credits?language=fr",
+        "/tmdb/movie/7/videos?language=fr",
+        "/tmdb/movie/7/watch/providers?watch_region=US",
         // A key of its own.
         "/tmdb/movie/7?append_to_response=keywords,credits&api_key=someone-elses",
     ] {

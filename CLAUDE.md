@@ -44,6 +44,10 @@ movies the user likes. See README.md for the roadmap.
   applies before sorting, so "top 20 by date" is the 20 best matches; films marked not
   interested are left out before places are counted, and don't affect scoring) and
   `filter_ratings` (gives rows, since ratings are edited by row). Pure.
+- `src/watch.rs` `WatchInfo`: the trailer to offer (YouTube; trailer over teaser, official,
+  newest) and the services per country. Fetched per film on demand by
+  `Fetcher::watch_info` (cached `WATCH_MAX_AGE`), as its own requests so a server too old
+  for them breaks only this. Showing services must credit JustWatch (TMDB's terms). Pure.
 - `src/shift.rs`  `AudienceShift`: the user's average difference from the audience plus a
   ridge-fitted shift per feature (`RIDGE`, light), solved in feature space by conjugate
   gradient (milliseconds for thousands of ratings; never build the n×n movie matrix).
@@ -94,7 +98,8 @@ movies the user likes. See README.md for the roadmap.
   the app's TMDB requests under `/tmdb` (`TmdbClient::via_server`, which sends no key),
   so users need no key. Only the paths and query parameters `TmdbClient` sends pass
   (`allowed`; keep it in step with the client), anything else is 403 (never 404, which
-  the app reads as "no such movie"); TMDB statuses pass through; 200s are cached for every
+  the app reads as "no such movie"; `TmdbClient` reports a server's 403 as one that needs
+  updating); TMDB statuses pass through; 200s are cached for every
   user in `data/server-cache/`, each entry holding its exact path and parameters. Listens on
   `127.0.0.1:8765` by default; no rate limiting yet, so don't expose it beyond the machine
   without adding some.

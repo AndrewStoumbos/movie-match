@@ -51,7 +51,9 @@ Screens:
   unlike anything you've rated, sort by match, release date or title, and show the top
   20/50/all. **Reload** (reuse downloads) or **Re-download** (fresh data from TMDB).
   **Why this score?** opens the full breakdown. **Not interested** hides a film from
-  your lists; **Show not interested** brings it back.
+  your lists; **Show not interested** brings it back. **Trailer & where to watch** links
+  the trailer and lists the services that have the film in your country (from JustWatch,
+  through TMDB).
 - **Recent:** the same for films released in the last months, scored mostly from
   their audience score adjusted to your taste.
 - **Search any movie:** search TMDB, pick a result, and see its predicted rating and
@@ -97,7 +99,7 @@ internet. `/health` answers `ok`, for uptime monitors.
 
 **Updating it:** scoring runs in the app, so most app updates don't need a server update.
 The server does need one when the app starts making a new kind of TMDB request: until
-then it refuses that request with a 403.
+then it refuses that request with a 403, and the app says the server needs updating.
 
 ## Command line
 
@@ -236,6 +238,7 @@ ranking against each other.
 │   ├── tfidf.rs                # IDF table, vectors, cosine similarity
 │   ├── scoring.rs              # scores, explanations and ranking (pure)
 │   ├── filter.rs               # filtering and sorting the lists and ratings (pure)
+│   ├── watch.rs                # picks the trailer and services to show (pure)
 │   ├── shift.rs                # your per-feature difference from the audience (pure)
 │   ├── quality.rs              # track records from cast and crew's earlier films (pure)
 │   ├── dates.rs                # YYYY-MM-DD calendar maths (pure)
@@ -252,6 +255,7 @@ ranking against each other.
 ├── tests/
 │   ├── scoring.rs              # scoring, dislikes, explanations, ranking
 │   ├── filter.rs               # list and ratings filters and sort orders
+│   ├── watch.rs                # trailer and service picks, outdated-server message
 │   ├── two_case.rs             # audience shift, track-record nudge, vote blend
 │   ├── quality.rs              # track-record estimates
 │   ├── evaluate.rs             # leave-one-out evaluation
@@ -293,13 +297,12 @@ Done:
 - [x] Letterboxd import, re-sync and username sync, showing what changed
 - [x] Server, so the app needs no TMDB key
 - [x] Benchmark against standard recommenders
-- [x] Filtering and sorting for the lists and your ratings
+- [x] Filtering and sorting for the lists and your ratings, and hiding films
+- [x] Trailers and where to watch
 
 Next:
 
-- [ ] Mark films as not interested
-- [ ] Where to watch
-- [ ] Trailer and news links
+- [ ] News links
 - [ ] Release alerts for high-scoring upcoming films (needs ratings and scoring on the
   server)
 - [ ] Web app, home network only first (a login and rate limiting before it's public)

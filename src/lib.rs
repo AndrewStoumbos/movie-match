@@ -20,3 +20,4 @@ pub mod scoring;
 pub mod shift;
 pub mod tfidf;
 pub mod tmdb;
+pub mod watch;

@@ -15,7 +15,7 @@ use axum::routing::get;
 use axum::Router;
 use movie_match::cache::DiskCache;
 use movie_match::catalog::CATALOG_MAX_AGE;
-use movie_match::fetch::{DETAILS_MAX_AGE, FILMOGRAPHY_MAX_AGE};
+use movie_match::fetch::{DETAILS_MAX_AGE, FILMOGRAPHY_MAX_AGE, WATCH_MAX_AGE};
 use movie_match::tmdb::SERVER_TMDB_PATH;
 use serde::{Deserialize, Serialize};
 
@@ -93,6 +93,9 @@ pub fn allowed(path: &str, params: &[(String, String)]) -> Option<Duration> {
         ["discover", "movie"] => (CATALOG_MAX_AGE, DISCOVER),
         ["search", "movie"] => (CATALOG_MAX_AGE, SEARCH),
         ["movie", id] if number(id) => (DETAILS_MAX_AGE, DETAILS),
+        ["movie", id, "videos"] | ["movie", id, "watch", "providers"] if number(id) => {
+            (WATCH_MAX_AGE, &[][..])
+        }
         ["person", id, "movie_credits"] if number(id) => (FILMOGRAPHY_MAX_AGE, &[][..]),
         _ => return None,
     };

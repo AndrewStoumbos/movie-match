@@ -50,8 +50,7 @@ impl Default for Settings {
             api_key: String::new(),
             server_url: String::new(),
             upcoming_pages: 2,
-            upcoming_region: sys_locale::get_locale()
-                .and_then(|locale| Region::from_locale(&locale))
+            upcoming_region: system_region()
                 .map(|region| region.to_string())
                 .unwrap_or_default(),
             recent_pages: 1,
@@ -61,6 +60,11 @@ impl Default for Settings {
             letterboxd_username: String::new(),
         }
     }
+}
+
+/// The country of this computer's language settings.
+pub fn system_region() -> Option<Region> {
+    sys_locale::get_locale().and_then(|locale| Region::from_locale(&locale))
 }
 
 /// The user's imported ratings. TMDB ids are filled in after the first match, so
