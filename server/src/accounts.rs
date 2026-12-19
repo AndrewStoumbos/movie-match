@@ -401,6 +401,13 @@ impl Accounts {
     }
 }
 
+/// A code for making the first account: short enough to type, as guesses are limited.
+pub fn new_setup_code() -> String {
+    let mut bytes = [0; 6];
+    OsRng.fill_bytes(&mut bytes);
+    hex(&bytes)
+}
+
 fn check_name(name: &str) -> Result<(), Failure> {
     let letters = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
     if NAME_LENGTH.contains(&name.len()) && name.chars().all(letters) {

@@ -16,12 +16,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::{ConnectInfo, Path, Query, Request, State};
-use axum::http::uri::Authority;
+use axum::http::uri::{Authority, Uri};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use axum::Router;
+use failure::Failure;
 use movie_match::cache::DiskCache;
 use movie_match::catalog::CATALOG_MAX_AGE;
 use movie_match::fetch::{DETAILS_MAX_AGE, FILMOGRAPHY_MAX_AGE, WATCH_MAX_AGE};
@@ -72,6 +73,7 @@ pub struct Names {
 }
 
 const FORWARDED_FOR: &str = "x-forwarded-for";
+const FORWARDED_PROTO: &str = "x-forwarded-proto";
 
 impl Names {
     fn is_public(&self, name: &str) -> bool {
@@ -79,10 +81,32 @@ impl Names {
         public.is_some_and(|public| public.eq_ignore_ascii_case(name))
     }
 
-    /// Whether a request came in from the internet. The proxy always adds the header, so
-    /// nobody out there can leave it off, whatever name they ask for.
+    /// Whether a request came in from the internet: straight from an address there, or
+    /// through the proxy. That always adds the header, so nobody out there can leave it
+    /// off, whatever name they ask for. ([`proxy_mistake`] looks for ones that don't.)
     fn is_from_outside(&self, request: &Request) -> bool {
-        self.is_public(&host_name(request)) || request.headers().contains_key(FORWARDED_FOR)
+        self.is_public(&host_name(request))
+            || request.headers().contains_key(FORWARDED_FOR)
+            || sender(request).is_some_and(|address| !is_home_address(address))
+    }
+}
+
+/// The address a request came straight from: the proxy's, if it came through one.
+fn sender(request: &Request) -> Option<IpAddr> {
+    let direct = request.extensions().get::<ConnectInfo<SocketAddr>>();
+    direct.map(|direct| direct.0.ip().to_canonical())
+}
+
+/// Whether an address is this computer's or one only a private network can have.
+fn is_home_address(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(v4) => {
+            // 100.64.0.0/10 is for networks such as Tailscale.
+            let [a, b, ..] = v4.octets();
+            let is_shared = a == 100 && b & 0xc0 == 64;
+            v4.is_loopback() || v4.is_private() || v4.is_link_local() || is_shared
+        }
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
     }
 }
 
@@ -91,6 +115,8 @@ impl Names {
 pub struct Visitor {
     /// Whether they came from the internet, rather than straight from the home network.
     pub outside: bool,
+    /// Whether their browser is on HTTPS, as far as the proxy says.
+    pub https: bool,
     /// What to count their tries by: their address, or for IPv6 their part of the network,
     /// as one person has countless addresses there. `None` if it isn't known.
     pub address: Option<IpAddr>,
@@ -103,10 +129,12 @@ impl Visitor {
         let forwarded = forwarded
             .filter(|_| names.public.is_some())
             .and_then(|list| list.to_str().ok()?.rsplit(',').next()?.trim().parse().ok());
-        let direct = request.extensions().get::<ConnectInfo<SocketAddr>>();
-        let address = forwarded.or(direct.map(|direct| direct.0.ip()));
+        let address = forwarded.or(sender(request));
+        let scheme = request.headers().get(FORWARDED_PROTO);
         Self {
             outside: names.is_from_outside(request),
+            https: names.is_public(&host_name(request))
+                || scheme.is_some_and(|scheme| scheme == "https"),
             address: address.map(|address: IpAddr| match address.to_canonical() {
                 IpAddr::V6(v6) => IpAddr::V6((u128::from(v6) >> 64 << 64).into()),
                 v4 => v4,
@@ -175,11 +203,14 @@ async fn only_known_hosts(
         );
         return (StatusCode::FORBIDDEN, why).into_response();
     }
-    let scheme = request.headers().get("x-forwarded-proto");
+    let scheme = request.headers().get(FORWARDED_PROTO);
     if is_public && scheme.is_some_and(|scheme| scheme == "http") {
         // Never a password over a connection others can read.
         let path = request.uri().path_and_query().map_or("/", |p| p.as_str());
         return Redirect::permanent(&format!("https://{name}{path}")).into_response();
+    }
+    if let Some(why) = proxy_mistake(&request, &name, is_public) {
+        return Failure(StatusCode::FORBIDDEN, why.into()).into_response();
     }
     let visitor = Visitor::of(&request, &names);
     request.extensions_mut().insert(visitor);
@@ -192,6 +223,26 @@ async fn only_known_hosts(
         );
     }
     answer
+}
+
+/// What's wrong if a request came through a proxy that hides who is asking, as some do
+/// unless told otherwise. Everyone on the internet would pass for someone at home, so the
+/// website stays shut until it's put right.
+fn proxy_mistake(request: &Request, name: &str, is_public: bool) -> Option<&'static str> {
+    if is_public && !request.headers().contains_key(FORWARDED_FOR) {
+        return Some(
+            "The proxy in front of this site has to add the X-Forwarded-For header. See \
+             \"On the internet\" in Movie Match's README.",
+        );
+    }
+    // Browsers say which site a change comes from: the name in their address bar.
+    let origin = request.headers().get(header::ORIGIN)?.to_str().ok()?;
+    let origin = origin.parse::<Uri>().ok()?;
+    let asked = origin.host()?.trim_end_matches('.');
+    (!asked.eq_ignore_ascii_case(name)).then_some(
+        "This came from another site, or through a proxy that has to pass on the Host \
+         header. See \"On the internet\" in Movie Match's README.",
+    )
 }
 
 /// Endings that home networks use for their own devices and no website can have: the
@@ -360,4 +411,44 @@ fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn visitor(from: &str) -> Visitor {
+        let from: IpAddr = from.parse().expect("address");
+        let request = Request::builder()
+            .header("host", "192.168.1.5:8765")
+            .extension(ConnectInfo(SocketAddr::new(from, 5000)))
+            .body(axum::body::Body::empty())
+            .expect("request");
+        Visitor::of(&request, &Names::default())
+    }
+
+    #[test]
+    fn only_private_addresses_are_home() {
+        for home in [
+            "127.0.0.1",
+            "192.168.1.20",
+            "172.18.0.1",
+            "100.72.34.29",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:10.0.0.2",
+        ] {
+            assert!(!visitor(home).outside, "{home}");
+        }
+        // Such as through a port the router forwards.
+        for outside in [
+            "203.0.113.9",
+            "100.128.0.1",
+            "2001:db8::1",
+            "::ffff:8.8.8.8",
+        ] {
+            assert!(visitor(outside).outside, "{outside}");
+        }
+    }
 }

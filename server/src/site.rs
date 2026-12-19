@@ -18,7 +18,7 @@ use axum::{Extension, Json, Router};
 use movie_match::store::{Store, FILES};
 use serde::{Deserialize, Serialize};
 
-use crate::accounts::{Accounts, Listed, Member, SESSION_SECS};
+use crate::accounts::{new_setup_code, Accounts, Listed, Member, SESSION_SECS};
 use crate::failure::Failure;
 use crate::limit::Limiter;
 use crate::web::{self, done, Answer, Done, Services, Web};
@@ -31,7 +31,7 @@ const FRESHNESS_CHECK: Duration = Duration::from_secs(60 * 60);
 /// ranked when its owner is back.
 const KEEP_RANKING_DAYS: u64 = 14;
 
-/// Wrong passwords allowed per address, and per account from anywhere.
+/// Wrong passwords allowed per address, and per account from the internet as a whole.
 const TRIES_PER_ADDRESS: (u32, Duration) = (10, Duration::from_secs(15 * 60));
 const TRIES_PER_ACCOUNT: (u32, Duration) = (50, Duration::from_secs(60 * 60));
 
@@ -55,6 +55,8 @@ pub struct Site {
     /// Holds `accounts.json`, and each account's files under `users/<id>`.
     dir: PathBuf,
     most_accounts: usize,
+    /// Asked for with the first account (see [`Site::setup_code`]).
+    setup_code: String,
     /// The libraries in use, by account.
     open: Mutex<HashMap<u64, Arc<Web>>>,
     tries_by_address: Limiter<Option<IpAddr>>,
@@ -74,11 +76,19 @@ impl Site {
             accounts: Accounts::open(&dir)?,
             dir,
             most_accounts,
+            setup_code: new_setup_code(),
             open: Mutex::default(),
             tries_by_address: Limiter::new(TRIES_PER_ADDRESS.0, TRIES_PER_ADDRESS.1),
             tries_by_account: Limiter::new(TRIES_PER_ACCOUNT.0, TRIES_PER_ACCOUNT.1),
             sign_ups: Limiter::new(SIGN_UPS_PER_ADDRESS.0, SIGN_UPS_PER_ADDRESS.1),
         }))
+    }
+
+    /// The code to make the first account with, until there is one. Only someone who can
+    /// read the server's log gets it: otherwise a stranger could get here first, and own
+    /// the site and the ratings already on it.
+    pub fn setup_code(&self) -> Option<&str> {
+        self.accounts.is_empty().then_some(&self.setup_code)
     }
 
     /// Ranks and syncs from Letterboxd at the start of every day, and when the server
@@ -143,30 +153,63 @@ impl Site {
         Ok(())
     }
 
-    /// Runs `check`, a password check, unless `visitor` or the account has had too many
-    /// wrong ones. A right one doesn't count.
+    /// Runs `check`, a password check, unless `visitor` has had too many wrong ones, or
+    /// `account` has, if given. A right one doesn't count.
     async fn guarded<T>(
         &self,
         visitor: &Visitor,
-        account: &str,
+        account: Option<&str>,
         check: impl Future<Output = Result<Option<T>, Failure>>,
     ) -> Result<Option<T>, Failure> {
-        let account = account.trim().to_ascii_lowercase();
+        let account = account.map(|name| name.trim().to_ascii_lowercase());
         // Counted before checking, so many at once can't all slip through.
-        if !self.tries_by_address.allow(visitor.address)
-            || !self.tries_by_account.allow(account.clone())
-        {
-            return Err(Failure(
-                StatusCode::TOO_MANY_REQUESTS,
-                "Too many wrong passwords. Try again later.".into(),
-            ));
+        self.count_try(visitor)?;
+        if let Some(account) = &account {
+            if !self.tries_by_account.allow(account.clone()) {
+                return Err(too_many_tries());
+            }
         }
         let found = check.await?;
         if found.is_some() {
             self.tries_by_address.give_back(&visitor.address);
-            self.tries_by_account.give_back(&account);
+            if let Some(account) = &account {
+                self.tries_by_account.give_back(account);
+            }
         }
         Ok(found)
+    }
+
+    fn count_try(&self, visitor: &Visitor) -> Result<(), Failure> {
+        let allowed = self.tries_by_address.allow(visitor.address);
+        allowed.then_some(()).ok_or_else(too_many_tries)
+    }
+
+    /// Makes an account, for its first session's code.
+    async fn sign_up(&self, visitor: &Visitor, body: &NewAccount) -> Result<String, Failure> {
+        if self
+            .setup_code()
+            .is_some_and(|code| body.setup.trim() != code)
+        {
+            return Err(Failure(
+                StatusCode::FORBIDDEN,
+                "That's not the setup code. It's in the server's log.".into(),
+            ));
+        }
+        if !self.sign_ups.allow(visitor.address) {
+            return Err(Failure(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many new accounts from your network. Try again tomorrow.".into(),
+            ));
+        }
+        let adopt = |id| self.adopt_old_library(id);
+        let made = self
+            .accounts
+            .sign_up(&body.name, &body.password, self.most_accounts, adopt)
+            .await;
+        if made.is_err() {
+            self.sign_ups.give_back(&visitor.address);
+        }
+        made
     }
 
     /// Checks the password of someone already signed in, before something final.
@@ -180,7 +223,8 @@ impl Site {
             let right = self.accounts.is_password(member.id, password).await?;
             Ok(right.then_some(()))
         };
-        self.guarded(visitor, &member.name, check)
+        // Not counted for the account: strangers' tries mustn't stop someone signed in.
+        self.guarded(visitor, None, check)
             .await?
             .ok_or_else(|| Failure(StatusCode::FORBIDDEN, "That's not your password.".into()))
     }
@@ -195,6 +239,13 @@ impl Site {
             Failure::unsaved(err.context(format!("could not delete {}", self.folder(id).display())))
         })
     }
+}
+
+fn too_many_tries() -> Failure {
+    Failure(
+        StatusCode::TOO_MANY_REQUESTS,
+        "Too many wrong tries. Try again later.".into(),
+    )
 }
 
 /// The pages and their API.
@@ -316,7 +367,7 @@ fn session_code(headers: &HeaderMap) -> Option<&str> {
 /// sites can't send it.
 fn session_cookie(visitor: &Visitor, code: &str, seconds: u64) -> [(HeaderName, String); 1] {
     // Only sent over HTTPS, which there isn't at home.
-    let secure = if visitor.outside { "; Secure" } else { "" };
+    let secure = if visitor.https { "; Secure" } else { "" };
     let cookie = format!(
         "{SESSION_COOKIE}={code}; Path=/; HttpOnly; SameSite=Strict; Max-Age={seconds}{secure}"
     );
@@ -332,22 +383,16 @@ fn signed_in_answer(visitor: &Visitor, code: &str, message: &str) -> Result<Resp
 #[derive(Serialize)]
 struct AccountAnswer {
     account: Option<Member>,
-    /// Whether nobody has an account yet, so the next one is the owner's.
+    /// Whether nobody has an account yet, so the next one is the owner's and needs the
+    /// setup code.
     first: bool,
-    /// Whether this visitor could make it (see [`sign_up`]).
-    can_be_first: bool,
 }
 
-async fn account(
-    State(site): State<Arc<Site>>,
-    Extension(visitor): Extension<Visitor>,
-    headers: HeaderMap,
-) -> Json<AccountAnswer> {
+async fn account(State(site): State<Arc<Site>>, headers: HeaderMap) -> Json<AccountAnswer> {
     let code = session_code(&headers);
     Json(AccountAnswer {
         account: code.and_then(|code| site.accounts.signed_in(code)),
         first: site.accounts.is_empty(),
-        can_be_first: !visitor.outside,
     })
 }
 
@@ -357,34 +402,27 @@ struct Credentials {
     password: String,
 }
 
+#[derive(Deserialize)]
+struct NewAccount {
+    name: String,
+    password: String,
+    /// The setup code, for the first account.
+    #[serde(default)]
+    setup: String,
+}
+
 async fn sign_up(
     State(site): State<Arc<Site>>,
     Extension(visitor): Extension<Visitor>,
-    Json(body): Json<Credentials>,
+    Json(body): Json<NewAccount>,
 ) -> Result<Response, Failure> {
-    // Otherwise a stranger could get here first, and own the site and the ratings
-    // already on it.
-    if visitor.outside && site.accounts.is_empty() {
-        return Err(Failure(
-            StatusCode::FORBIDDEN,
-            "This site isn't set up yet. Its owner has to make the first account from their \
-             home network."
-                .into(),
-        ));
-    }
-    if !site.sign_ups.allow(visitor.address) {
-        return Err(Failure(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Too many new accounts from your network. Try again tomorrow.".into(),
-        ));
-    }
-    let adopt = |id| site.adopt_old_library(id);
-    let made = site
-        .accounts
-        .sign_up(&body.name, &body.password, site.most_accounts, adopt)
-        .await;
-    if made.is_err() {
-        site.sign_ups.give_back(&visitor.address);
+    // Counted like a password, so nobody can run through setup codes, or through
+    // usernames to see which are taken.
+    site.count_try(&visitor)?;
+    let made = site.sign_up(&visitor, &body).await;
+    let is_guess = |status| matches!(status, StatusCode::FORBIDDEN | StatusCode::CONFLICT);
+    if !made.as_ref().is_err_and(|failure| is_guess(failure.0)) {
+        site.tries_by_address.give_back(&visitor.address);
     }
     signed_in_answer(&visitor, &made?, "")
 }
@@ -395,7 +433,9 @@ async fn sign_in(
     Json(body): Json<Credentials>,
 ) -> Result<Response, Failure> {
     let check = site.accounts.sign_in(&body.name, &body.password);
-    match site.guarded(&visitor, &body.name, check).await? {
+    // Nobody on the internet can lock the account's owner out at home.
+    let account = visitor.outside.then_some(body.name.as_str());
+    match site.guarded(&visitor, account, check).await? {
         Some(code) => signed_in_answer(&visitor, &code, ""),
         None => Err(Failure(
             StatusCode::FORBIDDEN,

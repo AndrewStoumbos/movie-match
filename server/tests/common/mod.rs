@@ -211,7 +211,8 @@ impl Site {
 
     /// Makes an account from home, returning its session's cookie.
     pub async fn sign_up(&self, name: &str) -> String {
-        let body = json!({ "name": name, "password": PASSWORD });
+        let setup = self.site.setup_code().unwrap_or_default();
+        let body = json!({ "name": name, "password": PASSWORD, "setup": setup });
         let answer = self.send("sign-up", &body, &[]).await;
         assert_eq!(answer.status().as_u16(), 200, "{name}");
         cookie(&answer)

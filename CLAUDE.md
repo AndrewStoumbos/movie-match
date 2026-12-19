@@ -112,13 +112,15 @@ README.md for the roadmap.
 
 - `server/src/accounts.rs` `Accounts`: `accounts.json` with names, Argon2 password hashes,
   and sessions and reset codes stored only as SHA-256. An unreadable file is an error,
-  never a fresh start (the next visitor would become the owner). The first account is the
+  never a fresh start (everyone's account would be gone). The first account is the
   owner's. Ids are never reused.
 - `server/src/site.rs` `Site`: the pages, `/api/account*`, signing up / in / out, and
   `only_signed_in`, which gives each request its `Member` and their `Web` as extensions.
   Each account's files are in `users/<id>/`; the first account adopts a library from
-  before accounts, so it can't be made from outside. Password checks go through `guarded`
-  (limited per address and account). Ranks + syncs accounts used lately every day.
+  before accounts, so it needs `setup_code`, printed by `main`. Never rely on where a
+  request came from for that. Password checks go through `guarded` (limited per address,
+  and per account from outside), and wrong setup codes and taken names count as tries.
+  Ranks + syncs accounts used lately every day.
 - `server/src/limit.rs` `Limiter`: so many per key per time window.
 - `server/src/web.rs` `Web`: one person's library. Its state is behind a mutex (never held
   across an `.await`) with the `Store` inside it, so every save holds the lock and a
@@ -129,9 +131,10 @@ README.md for the roadmap.
 - `server/src/lib.rs` `app` (what `main` serves; test through it) answers for the website
   only to IPs, one-word and home names (`HOME_ENDINGS`), `--allowed-host` and
   `--public-host`, so a site can't point its own domain here (DNS rebinding). `Visitor`
-  says whether a request came from outside (public name, or any `X-Forwarded-For`) and
-  which address to count it by (the proxy's own, last, entry). `/health` stays open to
-  any name, and so does `/tmdb` at home: desktop apps already use them.
+  says whether a request came from outside (public name, any `X-Forwarded-For`, or a
+  sender that isn't private) and which address to count it by (the proxy's
+  own, last, entry). `proxy_mistake` refuses proxies that hide either header. `/health`
+  stays open to any name, and so does `/tmdb` at home: desktop apps already use them.
 - `server/web/` the pages: plain HTML/CSS/JS built
   into the binary, no build step: keep wording in step with `app.rs`, and put outside
   text in as text (`h()`), never HTML. A new feature goes in the library first, then both

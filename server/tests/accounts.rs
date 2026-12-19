@@ -90,22 +90,22 @@ async fn each_person_has_their_own_library() {
 }
 
 #[tokio::test]
-async fn the_first_account_is_made_at_home_and_gets_the_old_library() {
+async fn the_first_account_needs_the_setup_code_and_gets_the_old_library() {
     let mut site = Site::unused("first").await;
     let old = site.dir.join("data");
     std::fs::create_dir_all(&old).expect("create");
     let ratings = r#"{"source":"mine.csv","movies":[{"tmdb_id":1,"rating":9.0}]}"#;
     std::fs::write(old.join("ratings.json"), ratings).expect("write");
 
-    let stranger = credentials("stranger", PASSWORD);
-    let asked = [
-        from_internet("203.0.113.9").to_vec(),
-        // A proxy set up without --public-host, or a visitor using the home address.
-        vec![("x-forwarded-for", "203.0.113.9")],
-    ];
-    for headers in &asked {
-        let answer = site.send("sign-up", &stranger, headers).await;
-        assert_eq!(answer.status().as_u16(), 403);
+    let mut stranger = credentials("stranger", PASSWORD);
+    let away = from_internet("203.0.113.9");
+    // The last is a proxy that hides where visitors come from, so they look like home.
+    for headers in [&away[..], &[("host", "127.0.0.1")], &[]] {
+        for guess in [None, Some(""), Some("0123456789ab")] {
+            stranger["setup"] = json!(guess.unwrap_or_default());
+            let answer = site.send("sign-up", &stranger, headers).await;
+            assert_eq!(answer.status().as_u16(), 403, "{headers:?}");
+        }
     }
     assert!(old.join("ratings.json").exists());
 
@@ -119,8 +119,9 @@ async fn the_first_account_is_made_at_home_and_gets_the_old_library() {
         json!({ "id": 1, "name": "andrew", "owner": true })
     );
 
-    // From then on strangers are welcome, with nothing of the owner's.
-    let answer = site.send("sign-up", &stranger, &asked[0]).await;
+    // From then on strangers are welcome without a code, with nothing of the owner's.
+    assert_eq!(site.site.setup_code(), None);
+    let answer = site.send("sign-up", &stranger, &away).await;
     assert_eq!(answer.status().as_u16(), 200);
     let cookie = cookie(&answer);
     let (_, me) = site.get_as(&cookie, "account").await;
@@ -483,4 +484,79 @@ async fn the_internet_gets_the_website_but_not_the_desktop_apps_requests() {
     assert_eq!(answer.status().as_u16(), 308);
     let to = answer.headers()["location"].to_str().expect("text");
     assert_eq!(to, format!("https://{PUBLIC}/?a=b"));
+}
+
+#[tokio::test]
+async fn a_proxy_that_hides_visitors_is_refused() {
+    let site = Site::new("bad-proxy").await;
+    let right = credentials("owner", PASSWORD);
+    let origin = format!("https://{PUBLIC}");
+    for (headers, missing) in [
+        // As nginx does unless told otherwise.
+        (
+            vec![("host", "127.0.0.1:8765"), ("origin", &*origin)],
+            "Host",
+        ),
+        (
+            vec![("host", PUBLIC), ("origin", &*origin)],
+            "X-Forwarded-For",
+        ),
+    ] {
+        let (status, answer) = read(site.send("sign-in", &right, &headers).await).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let why = answer["error"].as_str().expect("error");
+        assert!(why.contains(missing), "{why}");
+    }
+
+    let mut away = from_internet("203.0.113.9").to_vec();
+    away.push(("origin", &origin));
+    let home = site.url.clone();
+    for headers in [away, vec![("origin", home.as_str())]] {
+        let answer = site.send("sign-in", &right, &headers).await;
+        assert_eq!(answer.status().as_u16(), 200, "{headers:?}");
+    }
+}
+
+#[tokio::test]
+async fn strangers_cant_lock_someone_out_at_home_or_signed_in() {
+    let site = Site::new("lockout").await;
+    let guess = credentials("owner", "not the password");
+    for i in 0..52 {
+        let address = format!("203.0.113.{i}");
+        site.send("sign-in", &guess, &from_internet(&address)).await;
+    }
+    let right = credentials("owner", PASSWORD);
+    let away = from_internet("198.51.100.7");
+    let answer = site.send("sign-in", &right, &away).await;
+    assert_eq!(answer.status().as_u16(), 429, "the guessing is stopped");
+    let answer = site.send("sign-in", &right, &[]).await;
+    assert_eq!(answer.status().as_u16(), 200, "at home");
+
+    let cookie = site.cookie.clone();
+    let mut signed_in = away.to_vec();
+    signed_in.push(("cookie", &cookie));
+    let change = json!({ "current": PASSWORD, "new": "a whole new one" });
+    let answer = site.send("account/password", &change, &signed_in).await;
+    assert_eq!(answer.status().as_u16(), 200, "signed in, away");
+}
+
+#[tokio::test]
+async fn checking_which_usernames_exist_is_stopped() {
+    let site = Site::new("usernames").await;
+    let away = from_internet("203.0.113.9");
+    // Mistakes don't count.
+    for _ in 0..12 {
+        let answer = site
+            .send("sign-up", &credentials("friend", "short"), &away)
+            .await;
+        assert_eq!(answer.status().as_u16(), 400);
+    }
+    let taken = credentials("owner", PASSWORD);
+    let mut answers = Vec::new();
+    for _ in 0..12 {
+        let answer = site.send("sign-up", &taken, &away).await;
+        answers.push(answer.status().as_u16());
+    }
+    assert_eq!(answers[..10], [409; 10]);
+    assert_eq!(answers[10..], [429; 2]);
 }

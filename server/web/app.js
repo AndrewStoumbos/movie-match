@@ -941,13 +941,19 @@ function startOver() {
   location.reload();
 }
 
-function signInPage({ first, can_be_first: canBeFirst }) {
+function signInPage({ first }) {
   const page = h("div");
   function draw(isNew) {
     const [nameRow, name] = nameField();
     const [passwordRow, password] = isNew ? newPasswordField() : passwordField();
+    const [setupRow, setup] = field(
+      "setup",
+      "Setup code",
+      "Shows that the server is yours. It's in the server's log, at the end.",
+      { autocomplete: "off", autocapitalize: "none", spellcheck: "false", maxlength: 30 },
+    );
     const send = async () => {
-      const body = { name: name.value, password: password.value };
+      const body = { name: name.value, password: password.value, setup: first ? setup.value : undefined };
       await api(isNew ? "sign-up" : "sign-in", { method: "POST", body });
       startOver();
     };
@@ -962,7 +968,7 @@ function signInPage({ first, can_be_first: canBeFirst }) {
           ? "The first account is the owner's: it looks after the others, and gets any ratings already on this server."
           : "Rates upcoming films by how well they match the ones you like.",
       ),
-      accountForm([nameRow, passwordRow], isNew ? "Create account" : "Sign in", send, other),
+      accountForm([first && setupRow, nameRow, passwordRow], isNew ? "Create account" : "Sign in", send, other),
       isNew &&
         soft(
           "This server keeps your username, ratings and settings, and your Letterboxd username if you add one." +
@@ -971,18 +977,9 @@ function signInPage({ first, can_be_first: canBeFirst }) {
       !first && soft("Forgot your password? The owner of this site can send you a link to choose a new one."),
     );
     page.replaceChildren(panel);
-    name.focus();
+    (first ? setup : name).focus();
   }
-  if (first && !canBeFirst) {
-    page.append(
-      h(
-        "div",
-        { class: "panel stack signing" },
-        h("h1", {}, "Not set up yet"),
-        h("p", {}, "The owner of this site has to make the first account from their home network."),
-      ),
-    );
-  } else draw(first);
+  draw(first);
   return page;
 }
 

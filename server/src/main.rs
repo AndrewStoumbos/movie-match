@@ -101,6 +101,12 @@ async fn main() -> Result<()> {
          in the app)",
         cli.listen
     );
+    if let Some(code) = site.setup_code() {
+        eprintln!(
+            "The website has no accounts yet. The first is the owner's, and asks for this setup \
+             code: {code}"
+        );
+    }
     let names = Names {
         allowed: cli.allowed_hosts,
         public: cli.public_host,

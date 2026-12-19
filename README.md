@@ -30,15 +30,17 @@ cargo run --release -p movie-match-server
 ```
 
 It needs a TMDB key in `.env` (see [Command line](#command-line)). Open
-http://127.0.0.1:8765, make the first account, and import your Letterboxd `ratings.csv`, or the desktop app's
-`ratings.json` to bring its TMDB matches along. To reach it from other devices, see
+http://127.0.0.1:8765, make the first account with the setup code the server printed, and
+import your Letterboxd `ratings.csv`, or the desktop app's `ratings.json` to bring its
+TMDB matches along. To reach it from other devices, see
 [Running a Movie Match server](#running-a-movie-match-server).
 
 - It ranks your lists again every day, and picks up new Letterboxd ratings if you add
   your username under Settings.
 - Everyone who makes an account has their own ratings, settings and lists. Anyone who can
   open the site can make one, up to `--max-accounts` (100).
-- The **first account is the owner's**. It can delete other accounts and make links for
+- The **first account is the owner's**, so it needs a setup code from the server's log (in
+  Docker, `docker compose logs`). It can delete other accounts and make links for
   people who forgot their password, under Settings. If the website was used before it had
   accounts, the first one gets those ratings.
 - Accounts, ratings and settings are in `data/web/` (`--data-dir`). **Back up that
@@ -131,17 +133,27 @@ a mounted one.
 **On the internet,** put it behind a tunnel or reverse proxy that handles HTTPS, such as
 Cloudflare Tunnel or Caddy:
 
-1. Make the owner's account first, from your home network. Until then nobody can sign up
-   from outside.
-2. Point the proxy at the server, and start the server with `--public-host
-   movies.example.com`, the name people will open. The proxy must add the visitor's
-   address to `X-Forwarded-For`, as both of those do.
+1. Make the owner's account.
+2. Start the server with `--public-host movies.example.com`, the name people will open, and
+   point the proxy at it. The proxy **must pass on the `Host` header and add the visitor's
+   address to `X-Forwarded-For`**. Those two do it by themselves; nginx needs telling:
+
+   ```nginx
+   proxy_set_header Host $host;
+   proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+   proxy_set_header X-Forwarded-Proto $scheme;
+   ```
+
+   Otherwise everyone on the internet looks like they're at home, and can use your TMDB
+   key. Signing in through such a proxy is refused, with a message saying what's missing.
 3. Never open port 8765 itself to the internet. The desktop app's requests use your TMDB
    key without a sign-in, and the server tells visitors from home ones by what the proxy
    adds.
 
 With `--public-host` the desktop app's requests are answered only at home, sign-in cookies
 are sent only over HTTPS, and wrong passwords and new accounts are limited per visitor.
+Signing in to one account from the internet also stops for up to an hour after 50 wrong
+passwords, but not at home or where you're already signed in.
 
 **Updating it:** the website is part of the server, so it needs an update for anything
 new. The desktop app does its own scoring, so for the app the server only needs one when the app starts making a new kind of TMDB request: until
