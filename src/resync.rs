@@ -24,8 +24,9 @@ pub struct RatingChange {
 /// `new`'s order, then removed ones in `old`'s.
 ///
 /// Movies are matched by title (ignoring case and surrounding whitespace) and year;
-/// an entry without a title, by its TMDB id. Two films with the same title and year
-/// pair up in order, so each keeps its own id.
+/// an entry without a title, by its TMDB id. Films with the same title and year pair up
+/// by equal rating, since an export can list them in another order, and those left over
+/// in order.
 pub fn merge(old: &[RatedMovie], mut new: Vec<RatedMovie>) -> (Vec<RatedMovie>, Vec<RatingChange>) {
     let mut before: HashMap<Key, VecDeque<usize>> = HashMap::new();
     for (row, movie) in old.iter().enumerate() {
@@ -33,10 +34,31 @@ pub fn merge(old: &[RatedMovie], mut new: Vec<RatedMovie>) -> (Vec<RatedMovie>, 
             before.entry(key).or_default().push_back(row);
         }
     }
+    // Every equal rating is paired before any leftover, so a re-rated film can't take
+    // the row of an unchanged one listed after it.
+    let mut rows: Vec<Option<usize>> = new
+        .iter()
+        .map(|movie| {
+            let free = before.get_mut(&key(movie)?)?;
+            let same = free
+                .iter()
+                .position(|&row| old[row].rating() == movie.rating())?;
+            free.remove(same)
+        })
+        .collect();
+    for (movie, row) in new.iter().zip(&mut rows) {
+        if row.is_none() {
+            *row = key(movie)
+                .and_then(|key| before.get_mut(&key))
+                .and_then(VecDeque::pop_front);
+        }
+    }
     let mut changes = Vec::new();
-    for movie in &mut new {
-        let Some(key) = key(movie) else { continue };
-        match before.get_mut(&key).and_then(VecDeque::pop_front) {
+    for (movie, row) in new.iter_mut().zip(rows) {
+        if key(movie).is_none() {
+            continue;
+        }
+        match row {
             Some(row) => {
                 let previous = &old[row];
                 if movie.tmdb_id.is_none() {

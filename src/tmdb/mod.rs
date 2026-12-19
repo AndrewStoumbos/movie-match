@@ -81,6 +81,11 @@ pub struct TmdbClient {
 /// Where a Movie Match server serves TMDB requests, under its address.
 pub const SERVER_TMDB_PATH: &str = "/tmdb";
 
+/// The body of a Movie Match server's 403 for a request it doesn't allow, which tells
+/// it from a 403 of TMDB's passed through. Servers already running send it, so it must
+/// not change.
+pub const SERVER_REFUSAL: &str = "not a request Movie Match makes";
+
 impl TmdbClient {
     pub fn new(api_key: String) -> Self {
         Self::with_base_url(reqwest::Client::new(), api_key, BASE_URL.to_string())
@@ -207,20 +212,21 @@ impl TmdbClient {
             .query(params)
             .send()
             .await
-            .and_then(|r| r.error_for_status())
-            .map_err(|err| {
-                // Only a Movie Match server refuses requests this way: one older than
-                // the app doesn't know its newer requests.
-                let outdated =
-                    self.api_key.is_none() && err.status() == Some(reqwest::StatusCode::FORBIDDEN);
-                let err = anyhow::Error::new(err.without_url())
-                    .context(format!("TMDB request to {path} failed"));
-                if outdated {
-                    err.context("the Movie Match server refused this; it probably needs updating")
-                } else {
-                    err
-                }
-            })?;
+            .map_err(reqwest::Error::without_url)
+            .with_context(|| format!("TMDB request to {path} failed"))?;
+        if let Some(err) = response.error_for_status_ref().err() {
+            let err = anyhow::Error::new(err.without_url())
+                .context(format!("TMDB request to {path} failed"));
+            // A server older than the app doesn't know its newer requests.
+            let refused = self.api_key.is_none()
+                && response.status() == reqwest::StatusCode::FORBIDDEN
+                && response.text().await.is_ok_and(|b| b == SERVER_REFUSAL);
+            return Err(if refused {
+                err.context("the Movie Match server refused this; it probably needs updating")
+            } else {
+                err
+            });
+        }
         response
             .json()
             .await

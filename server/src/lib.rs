@@ -16,7 +16,7 @@ use axum::Router;
 use movie_match::cache::DiskCache;
 use movie_match::catalog::CATALOG_MAX_AGE;
 use movie_match::fetch::{DETAILS_MAX_AGE, FILMOGRAPHY_MAX_AGE, WATCH_MAX_AGE};
-use movie_match::tmdb::SERVER_TMDB_PATH;
+use movie_match::tmdb::{SERVER_REFUSAL, SERVER_TMDB_PATH};
 use serde::{Deserialize, Serialize};
 
 /// The real TMDB API.
@@ -128,7 +128,7 @@ async fn tmdb(
     // 403, not 404: the app reads a 404 as "TMDB has no such movie", which would
     // hide a client and server that disagree about what's allowed.
     let Some(max_age) = allowed(&path, &params) else {
-        return (StatusCode::FORBIDDEN, "not a request Movie Match makes").into_response();
+        return (StatusCode::FORBIDDEN, SERVER_REFUSAL).into_response();
     };
     // In a fixed order so equal requests share one cache entry.
     params.sort();

@@ -133,12 +133,25 @@ impl Store {
         }
     }
 
+    /// `None` if the file doesn't exist. One that can't be understood is an error and is
+    /// moved aside first, as the app then starts without it and the next save would
+    /// otherwise overwrite everything in it.
     fn load<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>> {
         let path = self.dir.join(name);
         match fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str(&text)
-                .map(Some)
-                .with_context(|| format!("could not read {}", path.display())),
+            Ok(text) => serde_json::from_str(&text).map(Some).or_else(|err| {
+                let aside = self.dir.join(format!("{name}.bad"));
+                fs::rename(&path, &aside).with_context(|| {
+                    format!("could not read {} or move it aside", path.display())
+                })?;
+                Err(err).with_context(|| {
+                    format!(
+                        "could not read {}, so it was kept as {name}.bad and the app started \
+                         without it",
+                        path.display()
+                    )
+                })
+            }),
             Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
             Err(err) => Err(err).with_context(|| format!("could not read {}", path.display())),
         }
@@ -151,5 +164,53 @@ impl Store {
         let tmp = path.with_extension("json.tmp");
         fs::write(&tmp, json).with_context(|| format!("could not write {}", tmp.display()))?;
         fs::rename(&tmp, &path).with_context(|| format!("could not write {}", path.display()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A store in a fresh, empty folder for one test.
+    fn store(name: &str) -> Store {
+        let dir = std::env::temp_dir().join(format!(
+            "movie-match-test-store-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create folder");
+        Store { dir }
+    }
+
+    #[test]
+    fn films_not_interested_in_survive_a_restart() {
+        let store = store("not-interested");
+        assert!(store.load_not_interested().expect("no file").is_empty());
+
+        let films = BTreeSet::from([550, 841]);
+        store.save_not_interested(&films).expect("save");
+        let loaded = store.load_not_interested().expect("load");
+        let _ = fs::remove_dir_all(store.dir());
+
+        assert_eq!(loaded, films);
+    }
+
+    #[test]
+    fn a_file_that_cant_be_read_is_kept_aside_not_overwritten() {
+        let store = store("bad-file");
+        let path = store.dir().join(NOT_INTERESTED_FILE);
+        fs::write(&path, "[550, 841").expect("write");
+
+        let err = store.load_not_interested().expect_err("broken JSON");
+        assert!(format!("{err:#}").contains("not_interested.json.bad"));
+        store
+            .save_not_interested(&BTreeSet::from([7]))
+            .expect("save");
+        let kept = fs::read_to_string(store.dir().join("not_interested.json.bad"));
+        let loaded = store.load_not_interested().expect("load");
+        let _ = fs::remove_dir_all(store.dir());
+
+        assert_eq!(kept.expect("kept"), "[550, 841");
+        assert_eq!(loaded, BTreeSet::from([7]));
     }
 }

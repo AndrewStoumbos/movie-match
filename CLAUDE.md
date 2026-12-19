@@ -9,7 +9,7 @@ movies the user likes. See README.md for the roadmap.
 - `src/config.rs` settings from env / `.env` (`TMDB_API_KEY`)
 - `src/import.rs` `parse_letterboxd_csv`: Letterboxd `ratings.csv` -> `RatedMovie` (stars x 2). Pure.
 - `src/resync.rs` re-sync: `merge` a fresh export into the saved ratings (keeps TMDB ids by
-  title + year, ignoring case; reports new / re-rated / removed as `RatingChange`s) and
+  title + year, ignoring case, same-titled films pairing by equal rating first; reports new / re-rated / removed as `RatingChange`s) and
   `ranking_changes` (films whose score changed, biggest first, then joined / left).
   The app keeps the ranking from before a re-sync and compares once the new one
   finishes. `update` applies a Letterboxd feed's recent ratings: adds and re-rates,
@@ -98,8 +98,8 @@ movies the user likes. See README.md for the roadmap.
   the app's TMDB requests under `/tmdb` (`TmdbClient::via_server`, which sends no key),
   so users need no key. Only the paths and query parameters `TmdbClient` sends pass
   (`allowed`; keep it in step with the client), anything else is 403 (never 404, which
-  the app reads as "no such movie"; `TmdbClient` reports a server's 403 as one that needs
-  updating); TMDB statuses pass through; 200s are cached for every
+  the app reads as "no such movie"; `TmdbClient` reports one with `SERVER_REFUSAL`
+  as its body as a server that needs updating); TMDB statuses pass through; 200s are cached for every
   user in `data/server-cache/`, each entry holding its exact path and parameters. Listens on
   `127.0.0.1:8765` by default; no rate limiting yet, so don't expose it beyond the machine
   without adding some.

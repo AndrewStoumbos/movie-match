@@ -174,7 +174,7 @@ fn ratings() -> Vec<RatedMovie> {
 #[test]
 fn ratings_filter_by_group_and_title_giving_their_rows() {
     let rows =
-        |title, group| filter_ratings(&ratings(), title, group, RatingSort::Listed, |_| None);
+        |title, group| filter_ratings(&ratings(), title, group, RatingSort::Listed, None, |_| None);
     assert_eq!(rows("", RatingGroup::All), [0, 1, 2, 3, 4]);
     assert_eq!(rows("", RatingGroup::Liked), [0, 2, 4]);
     assert_eq!(rows("", RatingGroup::Between), [3]);
@@ -185,7 +185,7 @@ fn ratings_filter_by_group_and_title_giving_their_rows() {
 
 #[test]
 fn ratings_sort_with_ties_in_file_order() {
-    let rows = |sort| filter_ratings(&ratings(), "", RatingGroup::All, sort, |_| None);
+    let rows = |sort| filter_ratings(&ratings(), "", RatingGroup::All, sort, None, |_| None);
     assert_eq!(rows(RatingSort::Highest), [2, 0, 4, 3, 1]);
     assert_eq!(rows(RatingSort::Lowest), [1, 3, 0, 4, 2]);
     assert_eq!(rows(RatingSort::Title), [2, 1, 0, 4, 3]);
@@ -217,7 +217,28 @@ fn newest_goes_by_release_date_within_a_year() {
         _ => None,
     };
 
-    let rows = filter_ratings(&movies, "", RatingGroup::All, RatingSort::Newest, date);
+    let rows = filter_ratings(
+        &movies,
+        "",
+        RatingGroup::All,
+        RatingSort::Newest,
+        None,
+        date,
+    );
 
     assert_eq!(rows, [2, 5, 0, 1, 3, 4]);
+}
+
+#[test]
+fn a_row_being_edited_stays_listed_in_its_sorted_place() {
+    // Row 1, "Cats", is disliked and doesn't match "dun".
+    let rows = filter_ratings(
+        &ratings(),
+        "dun",
+        RatingGroup::Liked,
+        RatingSort::Lowest,
+        Some(1),
+        |_| None,
+    );
+    assert_eq!(rows, [1, 0, 4]);
 }
