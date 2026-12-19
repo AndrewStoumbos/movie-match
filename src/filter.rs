@@ -7,7 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::profile::{RatedMovie, DISLIKED_UP_TO, LIKED_FROM};
 use crate::scoring::Ranked;
 
-/// Which films of a ranked list to show. The default shows them all.
+/// Which films of a ranked list to show. The default shows all but those marked not
+/// interested.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ListFilter {
     /// Text the title must contain, ignoring case and surrounding whitespace.
@@ -21,6 +22,8 @@ pub struct ListFilter {
     /// Leave out films unlike anything the user rated (see
     /// [`crate::scoring::Breakdown::is_unusual`]).
     pub hide_unusual: bool,
+    /// Show the films marked not interested instead of the rest.
+    pub not_interested: bool,
 }
 
 impl ListFilter {
@@ -50,17 +53,22 @@ pub enum ListSort {
 }
 
 /// The films of `list` (a ranking, best match first) that `filter` lets through, each
-/// with its 1-based place in the whole list. The best `limit` of them are kept, then
-/// put in `sort`'s order, so "top 20 by release date" is still the 20 best matches.
-/// Films without a release date come last in either date order.
+/// with its 1-based place in the whole list. `not_interested` holds the TMDB ids the
+/// user isn't interested in: they're left out and take up no place, or with
+/// [`ListFilter::not_interested`] are the only ones shown and counted. The best
+/// `limit` of them are kept, then put in `sort`'s order, so "top 20 by release date"
+/// is still the 20 best matches. Films without a release date come last in either
+/// date order.
 pub fn filter_list<'a>(
     list: &'a [Ranked],
+    not_interested: &BTreeSet<u64>,
     filter: &ListFilter,
     sort: ListSort,
     limit: usize,
 ) -> Vec<(usize, &'a Ranked)> {
     let mut shown: Vec<(usize, &Ranked)> = list
         .iter()
+        .filter(|ranked| not_interested.contains(&ranked.movie.id) == filter.not_interested)
         .enumerate()
         .filter(|(_, ranked)| filter.matches(ranked))
         .map(|(i, ranked)| (i + 1, ranked))

@@ -1,6 +1,6 @@
 //! The app's state and screens.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -118,6 +118,12 @@ enum Action {
     Search(String),
     /// Explain the score of one TMDB movie, by id.
     Explain(u64),
+    /// Mark a film not interested, or undo that.
+    SetInterest {
+        id: u64,
+        title: String,
+        interested: bool,
+    },
     Import,
     /// Check a pasted TMDB id against TMDB, then save it for that rating row.
     CheckTmdbId(usize, u64),
@@ -157,6 +163,8 @@ pub struct MovieMatchApp {
     ranking_job: Option<Job<Ranking>>,
     /// The step the current ranking job is on, set from its background thread.
     ranking_stage: Arc<Mutex<Option<Stage>>>,
+    /// TMDB ids of the films marked not interested, left out of Upcoming and Recent.
+    not_interested: BTreeSet<u64>,
     upcoming_view: ListView,
     recent_view: ListView,
     ratings_view: RatingsView,
@@ -200,6 +208,10 @@ impl MovieMatchApp {
             notice = Some(Notice::Error(format!("{err:#}")));
             Settings::default()
         });
+        let not_interested = store.load_not_interested().unwrap_or_else(|err| {
+            notice = Some(Notice::Error(format!("{err:#}")));
+            BTreeSet::new()
+        });
         let ratings = store.load_ratings().unwrap_or_else(|err| {
             notice = Some(Notice::Error(format!("{err:#}")));
             None
@@ -215,6 +227,7 @@ impl MovieMatchApp {
             ranking: None,
             ranking_job: None,
             ranking_stage: Arc::default(),
+            not_interested,
             upcoming_view: ListView::default(),
             recent_view: ListView::default(),
             ratings_view: RatingsView::default(),
@@ -445,11 +458,44 @@ impl MovieMatchApp {
         }
         if let Some(resync) = &mut self.resync {
             if let Some(previous) = resync.previous.take() {
-                resync.upcoming = Some(resync::ranking_changes(&previous.ranked, &ranking.ranked));
-                resync.recent = Some(resync::ranking_changes(&previous.recent, &ranking.recent));
+                // As the lists are shown: without the films marked not interested.
+                let shown = |list: &[Ranked]| -> Vec<Ranked> {
+                    list.iter()
+                        .filter(|r| !self.not_interested.contains(&r.movie.id))
+                        .cloned()
+                        .collect()
+                };
+                let moved = |before: &[Ranked], after: &[Ranked]| {
+                    resync::ranking_changes(&shown(before), &shown(after))
+                };
+                resync.upcoming = Some(moved(&previous.ranked, &ranking.ranked));
+                resync.recent = Some(moved(&previous.recent, &ranking.recent));
             }
         }
         self.ranking = Some(ranking);
+    }
+
+    /// Marks a film not interested, so Upcoming and Recent leave it out, or with
+    /// `interested` brings it back. Its score and the user's taste are unaffected.
+    fn set_interest(&mut self, id: u64, title: &str, interested: bool) {
+        let mut films = self.not_interested.clone();
+        if interested {
+            films.remove(&id);
+        } else {
+            films.insert(id);
+        }
+        if let Err(err) = self.store.save_not_interested(&films) {
+            self.notice = Some(Notice::Error(format!("{err:#}")));
+            return;
+        }
+        self.not_interested = films;
+        self.notice = Some(Notice::Info(if interested {
+            format!("\"{title}\" is back in your lists.")
+        } else {
+            format!(
+                "Hid \"{title}\". Tick \"Show not interested\" above the list to bring it back."
+            )
+        }));
     }
 
     fn import_file(&mut self, ctx: &egui::Context, path: &Path) {
@@ -700,6 +746,11 @@ impl MovieMatchApp {
             Action::Rank { refresh } => self.start_ranking(ctx, refresh),
             Action::Search(query) => self.start_search(ctx, query),
             Action::Explain(id) => self.start_explain(ctx, id),
+            Action::SetInterest {
+                id,
+                title,
+                interested,
+            } => self.set_interest(id, &title, interested),
             Action::Import => {
                 let picked = rfd::FileDialog::new()
                     .set_title("Choose your Letterboxd ratings.csv")
@@ -945,17 +996,38 @@ impl MovieMatchApp {
         } else {
             &mut self.upcoming_view
         };
-        list_filters(ui, view, list);
+        let hidden = list
+            .iter()
+            .filter(|r| self.not_interested.contains(&r.movie.id))
+            .count();
+        list_filters(ui, view, list, hidden);
         ui.add_space(6.0);
 
-        let shown = filter::filter_list(list, &view.filter, view.sort, view.show.limit());
+        let shown = filter::filter_list(
+            list,
+            &self.not_interested,
+            &view.filter,
+            view.sort,
+            view.show.limit(),
+        );
+        let hiding = !view.filter.not_interested;
         egui::ScrollArea::vertical()
             .id_salt(kind)
             .auto_shrink(false)
             .show(ui, |ui| {
                 for (place, ranked) in &shown {
-                    if movie_card(ui, *place, ranked) {
-                        action = Some(Action::Explain(ranked.movie.id));
+                    match movie_card(ui, *place, ranked, hiding) {
+                        Some(CardClick::Explain) => {
+                            action = Some(Action::Explain(ranked.movie.id));
+                        }
+                        Some(CardClick::Interest) => {
+                            action = Some(Action::SetInterest {
+                                id: ranked.movie.id,
+                                title: ranked.movie.title.clone(),
+                                interested: !hiding,
+                            });
+                        }
+                        None => {}
                     }
                 }
                 if shown.is_empty() {
@@ -1519,8 +1591,8 @@ fn choice<T: Copy + PartialEq>(ui: &mut egui::Ui, id: &str, value: &mut T, optio
 }
 
 /// The filter and sort controls above Upcoming or Recent, offering the genres and
-/// months that `list` has.
-fn list_filters(ui: &mut egui::Ui, view: &mut ListView, list: &[Ranked]) {
+/// months that `list` has. `hidden` is how many of its films are marked not interested.
+fn list_filters(ui: &mut egui::Ui, view: &mut ListView, list: &[Ranked], hidden: usize) {
     ui.horizontal_wrapped(|ui| {
         let filter = &mut view.filter;
         ui.add(
@@ -1567,6 +1639,14 @@ fn list_filters(ui: &mut egui::Ui, view: &mut ListView, list: &[Ranked]) {
                 "Leaves out films unlike anything you've rated, whose scores are rougher",
             );
 
+        if hidden > 0 || filter.not_interested {
+            ui.checkbox(
+                &mut filter.not_interested,
+                format!("Show not interested ({hidden})"),
+            )
+            .on_hover_text("Shows only the films you've hidden, to bring any back");
+        }
+
         ui.label("Sort by");
         choice(ui, "list_sort", &mut view.sort, &LIST_SORTS);
         egui::ComboBox::new("show_count", "")
@@ -1607,10 +1687,23 @@ fn month_text(month: &str) -> String {
         .unwrap_or_else(|| month.to_string())
 }
 
-/// One ranked movie, with its place in the whole ranking. Returns `true` when "Why
-/// this score?" was clicked.
-fn movie_card(ui: &mut egui::Ui, position: usize, ranked: &Ranked) -> bool {
-    let mut explain = false;
+/// What was clicked on a movie card.
+enum CardClick {
+    /// "Why this score?"
+    Explain,
+    /// "Not interested", or "Bring back" on a hidden film.
+    Interest,
+}
+
+/// One ranked movie, with its place in the whole ranking. `listed` is `false` for a
+/// film marked not interested, whose button brings it back instead.
+fn movie_card(
+    ui: &mut egui::Ui,
+    position: usize,
+    ranked: &Ranked,
+    listed: bool,
+) -> Option<CardClick> {
+    let mut clicked = None;
     egui::Frame::group(ui.style())
         .inner_margin(10.0)
         .show(ui, |ui| {
@@ -1672,14 +1765,24 @@ fn movie_card(ui: &mut egui::Ui, position: usize, ranked: &Ranked) -> bool {
                             ui.label(RichText::new(shorten(overview, 240)).weak());
                         }
                     }
-                    if ui.small_button("Why this score?").clicked() {
-                        explain = true;
-                    }
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Why this score?").clicked() {
+                            clicked = Some(CardClick::Explain);
+                        }
+                        let interest = if listed {
+                            "Not interested"
+                        } else {
+                            "Bring back"
+                        };
+                        if ui.small_button(interest).clicked() {
+                            clicked = Some(CardClick::Interest);
+                        }
+                    });
                 });
             });
         });
     ui.add_space(6.0);
-    explain
+    clicked
 }
 
 fn explanation_view(ui: &mut egui::Ui, explained: &MovieExplanation) {
