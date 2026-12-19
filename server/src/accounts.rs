@@ -1,4 +1,4 @@
-//! Who can use the website: accounts, their passwords and their sessions, in one
+//! Who can use the website: accounts, their passwords, addresses and sessions, in one
 //! `accounts.json`. Passwords are kept only as Argon2 hashes, and session and reset codes
 //! only as SHA-256 ones, so the file alone lets nobody in.
 
@@ -75,6 +75,8 @@ struct Account {
     name: String,
     owner: bool,
     password: String,
+    /// Where its sign-in codes go, once one sent there has been typed in.
+    email: Option<String>,
     /// Unix seconds, to the day.
     last_seen: u64,
     reset: Option<Code>,
@@ -88,6 +90,14 @@ impl Account {
             owner: self.owner,
         }
     }
+}
+
+/// An account whose password was just right.
+pub struct Proven {
+    pub id: u64,
+    /// Its hash, to tell later whether it has changed since.
+    pub password: String,
+    pub email: Option<String>,
 }
 
 /// A secret code's hash, and the unix second it stops working.
@@ -166,7 +176,7 @@ impl Accounts {
             path,
             saved: Mutex::new(saved),
             hashing: Semaphore::new(HASHES_AT_ONCE),
-            nobody: hash_password(&new_code(0).0)?,
+            nobody: hash_password(&random_code())?,
         })
     }
 
@@ -194,22 +204,45 @@ impl Accounts {
         self.saved().accounts.iter().map(listed).collect()
     }
 
-    /// Makes an account and signs it in, returning the session's code. The first is the
-    /// owner's; `before_first` runs with its id before it's saved, and stops it by failing.
-    pub async fn sign_up(
+    /// Account `id`'s email address.
+    pub fn email(&self, id: u64) -> Option<String> {
+        self.saved().account(id).ok()?.email.clone()
+    }
+
+    /// The account called `name`.
+    pub fn id_of(&self, name: &str) -> Option<u64> {
+        let saved = self.saved();
+        let mut accounts = saved.accounts.iter();
+        let found = accounts.find(|account| account.name.eq_ignore_ascii_case(name.trim()));
+        found.map(|account| account.id)
+    }
+
+    /// Checks that [`Self::create`] could make this account, returning its hashed password.
+    pub async fn check_new(
         &self,
         name: &str,
         password: &str,
         most: usize,
-        before_first: impl FnOnce(u64) -> Result<()>,
     ) -> Result<String, Failure> {
-        let name = name.trim();
         check_name(name)?;
         check_password(name, password)?;
-        // Looked at before the slow hashing too, which then isn't spent on a taken name.
         check_room(&self.saved(), name, most)?;
-        let password = self.hash(password).await?;
+        self.hash(password).await
+    }
+
+    /// Makes an account checked by [`Self::check_new`] and signs it in, returning the
+    /// session's code. The first is the owner's; `before_first` runs with its id before
+    /// it's saved, and stops it by failing.
+    pub fn create(
+        &self,
+        name: &str,
+        password: String,
+        email: Option<String>,
+        most: usize,
+        before_first: impl FnOnce(u64) -> Result<()>,
+    ) -> Result<String, Failure> {
         self.change(|saved| {
+            // Someone else may have taken the name or the last place since.
             check_room(saved, name, most)?;
             let id = saved.last_id + 1;
             let owner = saved.accounts.is_empty() && saved.last_id == 0;
@@ -222,6 +255,7 @@ impl Accounts {
                 name: name.to_string(),
                 owner,
                 password,
+                email,
                 last_seen: now(),
                 reset: None,
             });
@@ -229,26 +263,50 @@ impl Accounts {
         })
     }
 
-    /// The new session's code, or `None` if the name or password is wrong.
-    pub async fn sign_in(&self, name: &str, password: &str) -> Result<Option<String>, Failure> {
-        let found = {
-            let saved = self.saved();
-            let mut accounts = saved.accounts.iter();
-            accounts
-                .find(|account| account.name.eq_ignore_ascii_case(name.trim()))
-                .map(|account| (account.id, account.password.clone()))
-        };
-        let Some((id, hash)) = found else {
-            self.matches(password, self.nobody.clone()).await?;
-            return Ok(None);
-        };
-        if !self.matches(password, hash.clone()).await? {
-            return Ok(None);
+    /// The account called `name`, or `None` if that or the password is wrong.
+    pub async fn prove_name(&self, name: &str, password: &str) -> Result<Option<Proven>, Failure> {
+        match self.id_of(name) {
+            Some(id) => self.prove(id, password).await,
+            None => {
+                self.matches(password, self.nobody.clone()).await?;
+                Ok(None)
+            }
         }
+    }
+
+    /// Account `id`, or `None` if the password is wrong.
+    pub async fn prove(&self, id: u64, password: &str) -> Result<Option<Proven>, Failure> {
+        let proven = {
+            let mut saved = self.saved();
+            let account = saved.account(id)?;
+            Proven {
+                id,
+                password: account.password.clone(),
+                email: account.email.clone(),
+            }
+        };
+        let right = self.matches(password, proven.password.clone()).await?;
+        Ok(right.then_some(proven))
+    }
+
+    /// Signs in to account `id`, whose hashed `password` was right, and saves its new
+    /// address if there is one. Returns the new session's code.
+    pub fn sign_in(
+        &self,
+        id: u64,
+        password: &str,
+        new_email: Option<String>,
+    ) -> Result<String, Failure> {
         self.change(|saved| {
-            // The password may have changed, or the account gone, while it was checked.
-            let same = saved.account(id).is_ok_and(|a| a.password == hash);
-            Ok(same.then(|| saved.start_session(id)))
+            let account = saved.account(id)?;
+            // It may have changed since it was checked.
+            if account.password != password {
+                return Err(Failure::bad("The password has changed. Sign in again."));
+            }
+            if new_email.is_some() {
+                account.email = new_email;
+            }
+            Ok(saved.start_session(id))
         })
     }
 
@@ -279,18 +337,10 @@ impl Accounts {
         })
     }
 
-    /// Whether `password` is account `id`'s.
-    pub async fn is_password(&self, id: u64, password: &str) -> Result<bool, Failure> {
-        let hash = self.saved().account(id)?.password.clone();
-        self.matches(password, hash).await
-    }
-
     /// Changes a password and signs the account out everywhere, returning the code of a
     /// new session.
     pub async fn set_password(&self, id: u64, password: &str) -> Result<String, Failure> {
-        let name = self.saved().account(id)?.name.clone();
-        check_password(&name, password)?;
-        let password = self.hash(password).await?;
+        let password = self.new_password(id, password).await?;
         self.change(|saved| {
             let account = saved.account(id)?;
             account.password = password;
@@ -298,6 +348,13 @@ impl Accounts {
             saved.end_sessions(id);
             Ok(saved.start_session(id))
         })
+    }
+
+    /// The hash of a new password for account `id`, if it will do.
+    async fn new_password(&self, id: u64, password: &str) -> Result<String, Failure> {
+        let name = self.saved().account(id)?.name.clone();
+        check_password(&name, password)?;
+        self.hash(password).await
     }
 
     /// A code that lets account `id` choose a new password, once, within a day.
@@ -311,19 +368,14 @@ impl Accounts {
 
     /// [`Self::start_reset`] by name, for an owner who can't sign in.
     pub fn start_reset_for(&self, name: &str) -> Result<String> {
-        let id = {
-            let saved = self.saved();
-            let mut accounts = saved.accounts.iter();
-            let found = accounts.find(|a| a.name.eq_ignore_ascii_case(name.trim()));
-            found
-                .ok_or_else(|| anyhow!("there's no account called {name}"))?
-                .id
-        };
+        let id = self.id_of(name);
+        let id = id.ok_or_else(|| anyhow!("there's no account called {name}"))?;
         self.start_reset(id).map_err(|Failure(_, why)| anyhow!(why))
     }
 
-    /// Uses a reset code, returning the code of a new session.
-    pub async fn finish_reset(&self, code: &str, password: &str) -> Result<String, Failure> {
+    /// Uses a reset code. It's for someone who may not get email at their old address any
+    /// more, so that's forgotten too, and they give one when they next sign in.
+    pub async fn finish_reset(&self, code: &str, password: &str) -> Result<(), Failure> {
         let hash = hash_code(code);
         let id = {
             let saved = self.saved();
@@ -337,7 +389,18 @@ impl Accounts {
         let id = id.ok_or_else(|| {
             Failure::bad("That link has been used or has run out. Ask for a new one.")
         })?;
-        self.set_password(id, password).await
+        let password = self.new_password(id, password).await?;
+        self.change(|saved| {
+            let account = saved.account(id)?;
+            // Only once, even if it was used twice at the same time.
+            if account.reset.take().is_none_or(|reset| reset.hash != hash) {
+                return Err(Failure::bad("That link has been used. Ask for a new one."));
+            }
+            account.password = password;
+            account.email = None;
+            saved.end_sessions(id);
+            Ok(())
+        })
     }
 
     /// Deletes an account and its sessions. The owner's can't be: nobody would be left to
@@ -456,14 +519,18 @@ fn hash_password(password: &str) -> Result<String> {
 
 /// A random code that works for `seconds`, and what's kept of it.
 fn new_code(seconds: u64) -> (String, Code) {
-    let mut bytes = [0; 32];
-    OsRng.fill_bytes(&mut bytes);
-    let code = hex(&bytes);
+    let code = random_code();
     let kept = Code {
         hash: hash_code(&code),
         until: now() + seconds,
     };
     (code, kept)
+}
+
+pub(crate) fn random_code() -> String {
+    let mut bytes = [0; 32];
+    OsRng.fill_bytes(&mut bytes);
+    hex(&bytes)
 }
 
 /// Codes are long and random, so unlike passwords a fast hash is enough.

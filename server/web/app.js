@@ -890,7 +890,7 @@ function resyncPanel({ summary, changes, upcoming, recent, waiting }) {
 
 // ---- Accounts ------------------------------------------------------------------------------
 
-/** Who is signed in: `{ id, name, owner }`. */
+/** Who is signed in: `{ id, name, owner, email, codes }`, `codes` if signing in takes one by email. */
 let me = null;
 
 const PASSWORD_HINT = "At least 10 characters. A few random words work well.";
@@ -903,6 +903,7 @@ function field(id, label, hint, attrs = {}) {
 
 const nameField = () =>
   field("username", "Username", null, { autocomplete: "username", autocapitalize: "none", spellcheck: "false", maxlength: 30 });
+const emailField = (label, hint) => field("email", label, hint, { type: "email", autocomplete: "email", maxlength: 254 });
 const passwordField = (label = "Password") =>
   field("current-password", label, null, { type: "password", autocomplete: "current-password", maxlength: 128 });
 const newPasswordField = (label = "Password") =>
@@ -941,10 +942,93 @@ function startOver() {
   location.reload();
 }
 
-function signInPage({ first }) {
+/**
+ * The form for a code just sent by email, as `sent` by the server. `resend` asks for another, `done` runs once
+ * one was right, and `isReset` is for choosing a new password with it.
+ */
+function codeForm(sent, { text, resend, done, isReset, back }) {
+  const [codeRow, code] = field("code", "Code from the email", null, {
+    inputmode: "numeric",
+    autocomplete: "one-time-code",
+    maxlength: 12,
+  });
+  const [passwordRow, password] = newPasswordField("New password");
+  const send = async () => {
+    const body = { token: sent.token, code: code.value, password: isReset ? password.value : undefined };
+    await api("code", { method: "POST", body });
+    await done();
+  };
+  const again = async () => {
+    try {
+      sent = await resend();
+      code.value = "";
+      code.focus();
+      notify("Sent another code. Only the newest one works.");
+    } catch (error) {
+      notify(error.message, true);
+    }
+  };
+  return accountForm([codeRow, isReset && passwordRow], text, send, [button("Send another", again), back]);
+}
+
+function signInPage({ first, codes }) {
   const page = h("div");
+  function put(...panel) {
+    page.replaceChildren(h("div", { class: "panel stack signing" }, ...panel));
+    page.querySelector("input").focus();
+  }
+  const back = () => button("Back", () => draw(first));
+
+  /** Shows what's left of signing in after `path` was sent `body`, which `sent` answered. */
+  function next(path, body, sent) {
+    if (sent.next === "email") return askEmail(path, body);
+    if (sent.next !== "code") return startOver();
+    put(
+      h("h1", {}, "Check your email"),
+      soft(`We sent a code to ${sent.sent_to}. It works for 10 minutes. If it isn't there, look in spam.`),
+      codeForm(sent, { text: "Continue", resend: () => api(path, { method: "POST", body }), done: startOver, back: back() }),
+    );
+  }
+
+  function askEmail(path, body) {
+    const [row, email] = emailField("Email address");
+    const send = async () => {
+      const withEmail = { ...body, email: email.value };
+      next(path, withEmail, await api(path, { method: "POST", body: withEmail }));
+    };
+    put(
+      h("h1", {}, "Add your email address"),
+      soft("Signing in now takes a code sent by email, so a stolen password isn't enough. Yours has no address yet."),
+      accountForm([row], "Send code", send, back()),
+    );
+  }
+
+  function forgot() {
+    const [row, name] = nameField();
+    const send = async () => {
+      const ask = () => api("forgot", { method: "POST", body: { name: name.value } });
+      const sent = await ask();
+      put(
+        h("h1", {}, "Choose a new password"),
+        soft(
+          `If ${name.value.trim()} is an account with an email address, we sent a code there. It works for 10 ` +
+            "minutes. A new password signs you out on your other devices.",
+        ),
+        codeForm(sent, { text: "Save and sign in", resend: ask, done: startOver, isReset: true, back: back() }),
+      );
+    };
+    put(
+      h("h1", {}, "Forgot your password?"),
+      soft("We'll email you a code to choose a new one."),
+      accountForm([row], "Send code", send, back()),
+      soft("Can't get at your email any more? The owner of this site can send you a link instead."),
+    );
+  }
+
   function draw(isNew) {
     const [nameRow, name] = nameField();
+    const [emailRow, email] = emailField("Email address", "You'll get a code there when you sign in.");
+    const asksEmail = isNew && codes;
     const [passwordRow, password] = isNew ? newPasswordField() : passwordField();
     const [setupRow, setup] = field(
       "setup",
@@ -953,31 +1037,36 @@ function signInPage({ first }) {
       { autocomplete: "off", autocapitalize: "none", spellcheck: "false", maxlength: 30 },
     );
     const send = async () => {
-      const body = { name: name.value, password: password.value, setup: first ? setup.value : undefined };
-      await api(isNew ? "sign-up" : "sign-in", { method: "POST", body });
-      startOver();
+      const body = {
+        name: name.value,
+        password: password.value,
+        email: asksEmail ? email.value : undefined,
+        setup: first ? setup.value : undefined,
+      };
+      const path = isNew ? "sign-up" : "sign-in";
+      next(path, body, await api(path, { method: "POST", body }));
     };
     const other =
       !first && button(isNew ? "I have an account" : "Create an account", () => draw(!isNew));
-    const panel = h(
-      "div",
-      { class: "panel stack signing" },
+    put(
       h("h1", {}, first ? "Set up Movie Match" : isNew ? "Create an account" : "Sign in to Movie Match"),
       soft(
         first
           ? "The first account is the owner's: it looks after the others, and gets any ratings already on this server."
           : "Rates upcoming films by how well they match the ones you like.",
       ),
-      accountForm([first && setupRow, nameRow, passwordRow], isNew ? "Create account" : "Sign in", send, other),
+      accountForm([first && setupRow, nameRow, asksEmail && emailRow, passwordRow], isNew ? "Create account" : "Sign in", send, other),
       isNew &&
         soft(
-          "This server keeps your username, ratings and settings, and your Letterboxd username if you add one." +
+          `This server keeps your username, ${codes ? "email address, " : ""}ratings and settings, and your ` +
+            "Letterboxd username if you add one." +
             (first ? "" : " You can delete them all at any time under Settings."),
         ),
-      !first && soft("Forgot your password? The owner of this site can send you a link to choose a new one."),
+      !isNew &&
+        (codes
+          ? h("div", { class: "row" }, button("Forgot your password?", forgot))
+          : soft("Forgot your password? The owner of this site can send you a link to choose a new one.")),
     );
-    page.replaceChildren(panel);
-    (first ? setup : name).focus();
   }
   draw(first);
   return page;
@@ -988,16 +1077,42 @@ const resetCode = () => location.hash.match(/^#reset\/(\w+)$/)?.[1];
 function resetPage(code) {
   const [row, password] = newPasswordField("New password");
   const send = async () => {
-    await api("reset", { method: "POST", body: { code, password: password.value } });
-    startOver();
+    const { message } = await api("reset", { method: "POST", body: { code, password: password.value } });
+    history.replaceState(null, "", "/");
+    await start();
+    notify(message);
   };
   return h(
     "div",
     { class: "panel stack signing" },
     h("h1", {}, "Choose a new password"),
     soft("This signs you out on your other devices."),
-    accountForm([row], "Save and sign in", send),
+    accountForm([row], "Save", send),
   );
+}
+
+/** Changing the address sign-in codes go to. */
+function changeEmail() {
+  const box = h("div", { class: "stack" });
+  const [emailRow, email] = emailField("New email address");
+  const [passwordRow, password] = field("email-password", "Your password", null, {
+    type: "password",
+    autocomplete: "current-password",
+    maxlength: 128,
+  });
+  const ask = () => api("account/email", { method: "POST", body: { email: email.value, password: password.value } });
+  const send = async () => {
+    const sent = await ask();
+    const done = async () => {
+      await start();
+      show();
+      notify("Email address saved. Your sign-in codes go there now.");
+    };
+    box.replaceChildren(soft(`We sent a code to ${email.value.trim()}.`), codeForm(sent, { text: "Save", resend: ask, done }));
+    box.querySelector("input").focus();
+  };
+  box.append(accountForm([emailRow, passwordRow], "Send code", send));
+  return h("details", {}, h("summary", {}, me.email ? "Change email address" : "Add an email address"), box);
 }
 
 function accountPanels() {
@@ -1023,7 +1138,9 @@ function accountPanels() {
       { class: "panel stack" },
       h("h2", {}, "Your account"),
       h("div", { class: "row" }, h("p", {}, "Signed in as ", h("b", {}, me.name)), button("Sign out", signOut)),
+      me.codes && soft(me.email ? `Your sign-in codes go to ${me.email}.` : "You'll be asked for an email address when you next sign in."),
       h("details", {}, h("summary", {}, "Change password"), changePassword),
+      me.codes && changeEmail(),
       !me.owner && deleteMine(),
     ),
     me.owner && everyone(),
@@ -1089,7 +1206,11 @@ function everyone() {
     "section",
     { class: "panel stack" },
     h("h2", {}, "Everyone's accounts"),
-    soft("If someone forgets their password, send them a link to choose a new one."),
+    soft(
+      me.codes
+        ? "If someone can't get at their email any more, send them a link to choose a new password and address."
+        : "If someone forgets their password, send them a link to choose a new one.",
+    ),
     list,
     link,
   );
@@ -1333,7 +1454,7 @@ async function start() {
   try {
     const answer = await api("account");
     const code = resetCode();
-    me = code ? null : answer.account;
+    me = code || !answer.account ? null : { ...answer.account, email: answer.email, codes: answer.codes };
     document.querySelector("nav").hidden = !me;
     if (code) main.replaceChildren(resetPage(code));
     else if (!me) main.replaceChildren(signInPage(answer));

@@ -294,6 +294,7 @@ input[type="number"] {
 
 input[type="search"],
 input[type="text"],
+input[type="email"],
 input[type="password"],
 input:not([type]) {
   width: min(20rem, 100%);

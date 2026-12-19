@@ -5,7 +5,8 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::{Path, Query};
@@ -17,9 +18,12 @@ use movie_match::catalog::today;
 use movie_match::dates::Date;
 use movie_match::letterboxd::LetterboxdClient;
 use movie_match::tmdb::TmdbClient;
+use movie_match_server::mail::Mailer;
 use movie_match_server::web::Services;
 use movie_match_server::{app, site, Names, Server};
 use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
 
 /// Genre ids.
 const DRAMA: u32 = 18;
@@ -136,6 +140,89 @@ async fn letterboxd() -> SocketAddr {
     serve(Router::new().route("/{name}/rss/", get(move || async move { feed }))).await
 }
 
+/// A stand-in mail server, and the emails sent through it.
+pub struct Inbox {
+    addr: SocketAddr,
+    emails: Arc<Mutex<Vec<String>>>,
+    broken: Arc<AtomicBool>,
+}
+
+impl Inbox {
+    pub async fn open() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let inbox = Self {
+            addr: listener.local_addr().expect("address"),
+            emails: Arc::default(),
+            broken: Arc::default(),
+        };
+        let (emails, broken) = (Arc::clone(&inbox.emails), Arc::clone(&inbox.broken));
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                if !broken.load(Ordering::Relaxed) {
+                    tokio::spawn(receive(stream, Arc::clone(&emails)));
+                }
+            }
+        });
+        inbox
+    }
+
+    fn mailer(&self) -> Mailer {
+        let smtp = lettre::AsyncSmtpTransport::<lettre::Tokio1Executor>::builder_dangerous(
+            self.addr.ip().to_string(),
+        );
+        let from = "movies@example.com".parse().expect("address");
+        Mailer::new(smtp.port(self.addr.port()).build(), from)
+    }
+
+    /// Hangs up on whoever tries to send.
+    pub fn break_it(&self) {
+        self.broken.store(true, Ordering::Relaxed);
+    }
+
+    pub fn count(&self) -> usize {
+        self.emails.lock().expect("emails").len()
+    }
+
+    pub async fn wait_for(&self, count: usize) {
+        for _ in 0..200 {
+            if self.count() >= count {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("only {} emails", self.count());
+    }
+
+    /// The code in the newest email to `address`.
+    pub fn code(&self, address: &str) -> String {
+        let emails = self.emails.lock().expect("emails");
+        let mut newest = emails.iter().rev();
+        let email = newest
+            .find(|email| email.contains(&format!("To: {address}")))
+            .expect("an email");
+        let (_, code) = email.split_once("code is ").expect("a code");
+        code.chars().take(9).filter(|c| *c != ' ').collect()
+    }
+}
+
+/// Takes in one sender's emails.
+async fn receive(stream: TcpStream, emails: Arc<Mutex<Vec<String>>>) -> std::io::Result<()> {
+    let mut stream = BufReader::new(stream);
+    stream.write_all(b"220 ready\r\n").await?;
+    let mut line = String::new();
+    while stream.read_line(&mut line).await? > 0 {
+        if line.starts_with("DATA") {
+            stream.write_all(b"354 go on\r\n").await?;
+            let mut email = String::new();
+            while !email.ends_with("\r\n.\r\n") && stream.read_line(&mut email).await? > 0 {}
+            emails.lock().expect("emails").push(email);
+        }
+        stream.write_all(b"250 ok\r\n").await?;
+        line.clear();
+    }
+    Ok(())
+}
+
 /// The name the website has on the internet in these tests.
 pub const PUBLIC: &str = "movies.example.com";
 
@@ -159,12 +246,12 @@ impl Site {
 
     /// Before anyone has an account.
     pub async fn unused(name: &str) -> Self {
-        Self::start(Self::folder(name), tmdb().await).await
+        Self::start(Self::folder(name), tmdb().await, None).await
     }
 
     /// The website asking the TMDB at `tmdb`, on a new folder.
     pub async fn with_tmdb(name: &str, tmdb: SocketAddr) -> Self {
-        let mut site = Self::start(Self::folder(name), tmdb).await;
+        let mut site = Self::start(Self::folder(name), tmdb, None).await;
         site.cookie = site.sign_up("owner").await;
         site
     }
@@ -179,22 +266,28 @@ impl Site {
     }
 
     /// The website after a restart, with the same files and session.
-    pub async fn restarted(mut self) -> Self {
+    pub async fn restarted(self) -> Self {
+        self.restarted_with(None).await
+    }
+
+    /// [`Self::restarted`], sending codes to `inbox` if there is one.
+    pub async fn restarted_with(mut self, inbox: Option<&Inbox>) -> Self {
         let (dir, cookie) = (self.dir.clone(), std::mem::take(&mut self.cookie));
         // Its files are still needed.
         std::mem::forget(self);
-        let mut site = Self::start(dir, tmdb().await).await;
+        let mut site = Self::start(dir, tmdb().await, inbox).await;
         site.cookie = cookie;
         site
     }
 
-    async fn start(dir: PathBuf, tmdb: SocketAddr) -> Self {
+    async fn start(dir: PathBuf, tmdb: SocketAddr, inbox: Option<&Inbox>) -> Self {
         let services = Services::new(
             TmdbClient::with_base_url(http(), "key".into(), format!("http://{tmdb}")),
             LetterboxdClient::with_base_url(http(), format!("http://{}", letterboxd().await)),
             Some(dir.join("cache/web")),
         );
-        let site = site::Site::new(services, dir.join("data"), 4).expect("accounts");
+        let mailer = inbox.map(Inbox::mailer);
+        let site = site::Site::new(services, dir.join("data"), 4, mailer).expect("accounts");
         let server = Server::new("key".into(), format!("http://{tmdb}"), None).expect("server");
         let names = Names {
             allowed: vec!["movies.example.org".into()],

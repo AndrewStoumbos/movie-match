@@ -6,8 +6,10 @@
 //! track records are the same for every user, so one fetch serves them all.
 
 pub mod accounts;
+mod codes;
 pub mod failure;
 mod limit;
+pub mod mail;
 pub mod site;
 pub mod web;
 

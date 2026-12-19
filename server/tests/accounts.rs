@@ -53,6 +53,7 @@ async fn nothing_is_shown_or_changed_without_signing_in() {
             "resync/dismiss",
             "clear",
             "account/password",
+            "account/email",
             "account/delete",
             "accounts/1/reset",
             "accounts/1/delete",
@@ -400,8 +401,14 @@ async fn only_the_owner_looks_after_accounts() {
     let body = json!({ "code": code.expect("code"), "password": "remembered now" });
     let answer = site.send("reset", &body, &[]).await;
     assert_eq!(answer.status().as_u16(), 200);
-    let friend = cookie(&answer);
-    assert_eq!(site.get_as(&friend, "state").await.0, StatusCode::OK);
+    assert_eq!(
+        site.get_as(&friend, "state").await.0,
+        StatusCode::UNAUTHORIZED,
+        "signed out where they were"
+    );
+    let new = credentials("friend", "remembered now");
+    let answer = site.send("sign-in", &new, &[]).await;
+    assert_eq!(answer.status().as_u16(), 200);
     let answer = site.send("reset", &body, &[]).await;
     assert_eq!(answer.status().as_u16(), 400);
     let guess = json!({ "code": "", "password": "remembered now" });

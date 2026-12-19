@@ -1,4 +1,5 @@
-//! Runs the Movie Match server. The TMDB key comes from `TMDB_API_KEY` (or `.env`).
+//! Runs the Movie Match server. The TMDB key comes from `TMDB_API_KEY` (or `.env`), and how
+//! to send sign-in codes from the variables in [`Mailer::from_env`].
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -11,6 +12,7 @@ use movie_match::config::Config;
 use movie_match::letterboxd::LetterboxdClient;
 use movie_match::tmdb::TmdbClient;
 use movie_match_server::accounts::Accounts;
+use movie_match_server::mail::Mailer;
 use movie_match_server::site::Site;
 use movie_match_server::web::Services;
 use movie_match_server::{app, Names, Server, TMDB_URL};
@@ -49,8 +51,8 @@ struct Cli {
     #[arg(long, default_value_t = 100)]
     max_accounts: usize,
 
-    /// Print a link that sets a new password for this account, then stop. For an owner who
-    /// can't sign in. Stop the server first.
+    /// Print a link that sets a new password for this account and forgets its email address,
+    /// then stop. For an owner who can't sign in. Stop the server first.
     #[arg(long, value_name = "USERNAME")]
     reset_password: Option<String>,
 
@@ -82,7 +84,15 @@ async fn main() -> Result<()> {
         LetterboxdClient::default(),
         (!cli.no_cache).then(|| cli.cache_dir.join("web")),
     );
-    let site = Site::new(services, cli.data_dir, cli.max_accounts)?;
+    // After `Config`, which reads `.env`.
+    let mailer = Mailer::from_env()?;
+    if mailer.is_none() && cli.public_host.is_some() {
+        eprintln!(
+            "warning: the website is on the internet with only passwords. Set SMTP_HOST, \
+             SMTP_USERNAME and SMTP_PASSWORD to also ask for a code sent by email."
+        );
+    }
+    let site = Site::new(services, cli.data_dir, cli.max_accounts, mailer)?;
     tokio::spawn(Arc::clone(&site).keep_fresh());
     let server = Server::new(config.tmdb_api_key, TMDB_URL.to_string(), cache)?;
     let listener = tokio::net::TcpListener::bind(cli.listen)

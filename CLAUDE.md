@@ -110,8 +110,8 @@ README.md for the roadmap.
   `--public-host` it's refused to anyone outside; the port itself must never be open to
   the internet.
 
-- `server/src/accounts.rs` `Accounts`: `accounts.json` with names, Argon2 password hashes,
-  and sessions and reset codes stored only as SHA-256. An unreadable file is an error,
+- `server/src/accounts.rs` `Accounts`: `accounts.json` with names, emails, Argon2 password
+  hashes, and sessions and reset codes stored only as SHA-256. An unreadable file is an error,
   never a fresh start (everyone's account would be gone). The first account is the
   owner's. Ids are never reused.
 - `server/src/site.rs` `Site`: the pages, `/api/account*`, signing up / in / out, and
@@ -120,7 +120,17 @@ README.md for the roadmap.
   before accounts, so it needs `setup_code`, printed by `main`. Never rely on where a
   request came from for that. Password checks go through `guarded` (limited per address,
   and per account from outside), and wrong setup codes and taken names count as tries.
-  Ranks + syncs accounts used lately every day.
+  Ranks + syncs accounts used lately every day. Signing in is in steps (`Step`): with a
+  `Mailer`, a right password only gets a code sent, and `finish_code` starts the session.
+  An account with an email never signs in without one, even with no mailer. An email is
+  saved only once a code sent there was typed in. Emails to addresses nobody has proven
+  are theirs go through `may_send_unproven`, sign-in codes don't, so strangers can't block
+  them. `forgot` answers the same whether or not the account exists. A reset link also
+  forgets the email, for people who lost it.
+- `server/src/codes.rs` `Codes`: codes waiting to be typed in and their `Purpose`, in
+  memory, by a token only the asking browser has.
+- `server/src/mail.rs` `Mailer`: SMTP over TLS from `SMTP_*`. Never log its password.
+  Tests use `Inbox` in `server/tests/common/`.
 - `server/src/limit.rs` `Limiter`: so many per key per time window.
 - `server/src/web.rs` `Web`: one person's library. Its state is behind a mutex (never held
   across an `.await`) with the `Store` inside it, so every save holds the lock and a
