@@ -31,9 +31,10 @@ struct Cli {
     #[arg(long, default_value = "data/web")]
     data_dir: PathBuf,
 
-    /// Another name this server is opened by, such as a domain of yours (repeatable). IP
-    /// addresses, single-word names and .local names always work; others are refused, so
-    /// websites can't reach this server by pointing their own domain at it.
+    /// Another name the website is opened by, such as a domain of yours (repeatable). IP
+    /// addresses, single-word names and home ones like .local or .lan always work; others
+    /// are refused, so websites can't get in by pointing their own domain here. Doesn't
+    /// affect the desktop app.
     #[arg(long = "allowed-host", value_name = "NAME")]
     allowed_hosts: Vec<String>,
 

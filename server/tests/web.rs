@@ -573,6 +573,7 @@ async fn a_website_pointing_its_domain_here_is_refused() {
         "EVIL.example.",
         "192.168.1.5.evil.example",
         "localhost.evil.example",
+        "minipc.lan.evil.example",
         "localhost@evil.example",
         "evil.example/.local",
         "movies.example.org.evil.example",
@@ -581,7 +582,6 @@ async fn a_website_pointing_its_domain_here_is_refused() {
         for (method, path) in [
             (reqwest::Method::GET, "/"),
             (reqwest::Method::GET, "/api/state"),
-            (reqwest::Method::GET, "/tmdb/movie/1"),
             (reqwest::Method::POST, "/api/clear"),
         ] {
             let answer = status(ask(method, path, host).await);
@@ -600,11 +600,41 @@ async fn a_website_pointing_its_domain_here_is_refused() {
         // Another container, or the home network's own names.
         "movie-match-server:8765",
         "minipc.local",
+        "minipc.lan:8765",
+        "minipc.lan.",
+        "minipc.home.arpa",
+        "minipc.internal",
+        "MiniPC.home",
         "Movies.example.org:443",
     ] {
-        for path in ["/", "/api/state", "/health", "/tmdb/movie/1"] {
+        for path in ["/", "/api/state"] {
             let answer = status(ask(reqwest::Method::GET, path, host).await);
             assert_eq!(answer, 200, "{host} {path}");
         }
     }
+}
+
+#[tokio::test]
+async fn the_desktop_app_works_whatever_the_server_is_called() {
+    let site = Site::new("names").await;
+    let addr: SocketAddr = site.url["http://".len()..].parse().expect("address");
+    // A name like a Tailscale one, which the website needs --allowed-host for.
+    let name = "minipc.tail1234.ts.net";
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .resolve(name, addr)
+        .build()
+        .expect("HTTP client");
+    let url = format!("http://{name}:{}", addr.port());
+
+    let client = TmdbClient::via_server_using(http.clone(), &url);
+    let film = client.movie_details(1).await.expect("details");
+    assert_eq!(film.title, "Arrival");
+    let health = http.get(format!("{url}/health")).send().await;
+    assert_eq!(health.expect("health").status().as_u16(), 200);
+
+    let page = http.get(&url).send().await.expect("page");
+    assert_eq!(page.status().as_u16(), 403);
+    let why = page.text().await.expect("text");
+    assert!(why.contains(&format!("--allowed-host {name}")), "{why}");
 }

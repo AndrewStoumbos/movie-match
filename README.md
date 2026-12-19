@@ -115,9 +115,10 @@ the CLI with `--server http://127.0.0.1:8765`.
 **On another machine,** such as a home server, add `--listen 0.0.0.0:8765` to accept
 connections from the network, and use that machine's address in the app or a browser.
 There's no login or rate limiting yet, so anyone on that network can change your ratings:
-only do this on a network you trust and don't open it to the internet. Open it by its IP
-address, a one-word name or a `.local` one; any other name needs `--allowed-host`, which
-keeps websites from reaching it by pointing their own domain at it. `/health` answers
+only do this on a network you trust and don't open it to the internet. Open the website by
+IP address, a one-word name or a home one such as `.local` or `.lan`. Any other name needs
+`--allowed-host`, which keeps other websites from getting in by pointing their own domain
+at it; the desktop app works by any name. `/health` answers
 `ok`, for uptime monitors. In a container, give `--data-dir` a folder that's kept, such as
 a mounted one.
 

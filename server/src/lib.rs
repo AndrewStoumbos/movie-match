@@ -57,18 +57,19 @@ impl Server {
     }
 }
 
-/// Everything the server answers: the desktop app's TMDB requests and the website, only
-/// under a host from [`is_known_host`] or one of `allowed_hosts`.
+/// Everything the server answers: the desktop app's TMDB requests, and the website, that
+/// only under a host from [`is_known_host`] or one of `allowed_hosts`.
 pub fn app(server: Arc<Server>, site: Arc<web::Web>, allowed_hosts: Vec<String>) -> Router {
     let allowed: Arc<[String]> = allowed_hosts.into();
-    router(server)
-        .merge(web::router(site))
-        .layer(middleware::from_fn_with_state(allowed, only_known_hosts))
+    // Not on the TMDB requests: they hold nothing of the user's, and desktop apps may
+    // already use this server by any name.
+    let site = web::router(site).layer(middleware::from_fn_with_state(allowed, only_known_hosts));
+    router(server).merge(site)
 }
 
-/// Refuses requests for a host this server isn't known as. Otherwise any website could
+/// Refuses requests for a host this website isn't known as. Otherwise any other one could
 /// point its own domain at this server (DNS rebinding), and browsers would then let its
-/// scripts use everything here as if they were the website's own.
+/// scripts read and change the user's ratings as if they were this website's own.
 async fn only_known_hosts(
     State(allowed): State<Arc<[String]>>,
     request: Request,
@@ -79,30 +80,36 @@ async fn only_known_hosts(
         .get(header::HOST)
         .and_then(|host| host.to_str().ok())
         .and_then(|host| host.parse::<Authority>().ok());
-    let known = host.is_some_and(|host| {
-        let host = host.host();
-        is_known_host(host) || allowed.iter().any(|name| name.eq_ignore_ascii_case(host))
-    });
-    if known {
-        next.run(request).await
-    } else {
-        // 403 for the same reason as in `tmdb`.
-        let why = "This server doesn't answer to that name. Open it by its IP address, or \
-                   start it with --allowed-host and the name.";
-        (StatusCode::FORBIDDEN, why).into_response()
+    let name = host
+        .as_ref()
+        .map_or("", |host| host.host())
+        .trim_end_matches('.');
+    if is_known_host(name) || allowed.iter().any(|known| known.eq_ignore_ascii_case(name)) {
+        return next.run(request).await;
     }
+    let why = format!(
+        "Movie Match doesn't answer to the name \"{name}\". Open it by its IP address, or \
+         start the server with --allowed-host {name} if the name is yours."
+    );
+    (StatusCode::FORBIDDEN, why).into_response()
 }
 
-/// Whether `host` (without a port) can only be this server's own: an IP address, which
-/// no DNS answer is involved in, or a name nobody can register on the internet, being
-/// either a single word such as `localhost` or under `.local`.
+/// Endings that home networks use for their own devices and no website can have: the
+/// first three are reserved for that, and the others don't exist on the internet.
+const HOME_ENDINGS: [&str; 5] = [".local", ".home.arpa", ".internal", ".lan", ".home"];
+
+/// Whether `host` (without a port) can't be another website's: an IP address, which no
+/// DNS answer is involved in, a single word such as `localhost`, or a name with one of
+/// [`HOME_ENDINGS`].
 fn is_known_host(host: &str) -> bool {
     let address = host
         .strip_prefix('[')
         .and_then(|host| host.strip_suffix(']'))
         .unwrap_or(host);
     let name = host.to_ascii_lowercase();
-    address.parse::<IpAddr>().is_ok() || !name.contains('.') || name.ends_with(".local")
+    address.parse::<IpAddr>().is_ok()
+        || (!name.is_empty() && !name.contains('.'))
+        || HOME_ENDINGS.iter().any(|ending| name.ends_with(ending))
 }
 
 /// The desktop app's TMDB requests, and `/health`.
