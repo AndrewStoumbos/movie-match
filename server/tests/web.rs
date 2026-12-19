@@ -638,3 +638,19 @@ async fn the_desktop_app_works_whatever_the_server_is_called() {
     let why = page.text().await.expect("text");
     assert!(why.contains(&format!("--allowed-host {name}")), "{why}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn settings_saved_at_once_leave_the_file_as_the_server_has_them() {
+    let site = Site::new("settings-race").await;
+    for round in 0..20 {
+        let saves = (1..=8).map(|pages| {
+            let body = json!({ "upcoming_pages": pages, "recent_months": round + 1 });
+            site.post("settings", body.to_string())
+        });
+        for (status, answer) in futures::future::join_all(saves).await {
+            assert_eq!(status, StatusCode::OK, "{answer}");
+        }
+        let (_, state) = site.get("state").await;
+        assert_eq!(state["settings"], site.saved("settings.json"));
+    }
+}
