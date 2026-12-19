@@ -1,29 +1,40 @@
 # movie-match
 
-Tell it the movies you like, and it rates upcoming releases by how likely you are to enjoy them.
+Predicts how much you'll like upcoming and recent films, out of 100, from your own
+ratings, and explains every score.
 
 Written in Rust. Movie data comes from [TMDB](https://www.themoviedb.org/).
 
-## Status
+- **Ranks** upcoming and recent releases by your predicted rating.
+- **Explains** each score: the films you rated that it resembles, the cast and crew's
+  track record, and how your taste differs from the audience's.
+- **Scores any movie** you search for.
+- **Syncs with Letterboxd:** import your CSV export once, then your username keeps it up
+  to date, and it shows how new ratings moved your lists.
 
-Working CLI, desktop app and optional local server. It matches your rated movies to
-TMDB, then ranks upcoming and recent releases by predicted rating: similarity to what
-you rated and the cast and crew's track record before release, the audience score
-adjusted to your taste after (see [How scoring works](#how-scoring-works)). Any movie
-can be searched and its score explained. TMDB data is cached between runs.
+It runs as a desktop app or a command-line tool, with an optional server so that people
+using the app don't need a TMDB key.
+
+On MovieLens, predicting each user's newest ratings from their older ones, it has a lower
+average error than a baseline, item k-NN and SVD: 1.28 points on the 1–10 scale, against
+1.36 for the best of those. That overall lead depends on the audience score; without it,
+the lead holds only for films with few ratings. See [BENCHMARK.md](BENCHMARK.md) for the
+method and caveats.
 
 ## Desktop app
 
-A Windows/macOS/Linux app with the same features as the CLI, no command line needed.
+A Windows/macOS/Linux app with posters, filters and Letterboxd sync on top of what the
+CLI does.
 
-1. Run it: download `movie-match.exe` from a GitHub release, or build it yourself:
+1. Install [Rust](https://rustup.rs), then build and run it:
 
    ```bash
    cargo run --release -p movie-match-app
    ```
 
-2. **Settings:** paste your free TMDB API key (https://www.themoviedb.org/settings/api).
-   A `TMDB_API_KEY` in `.env` works too.
+2. **Settings:** paste your free TMDB API key (https://www.themoviedb.org/settings/api),
+   or enter the address of a [Movie Match server](#running-a-movie-match-server) and skip
+   the key. A `TMDB_API_KEY` in `.env` works too.
 3. **Import:** choose your Letterboxd `ratings.csv` (Letterboxd → Settings → Import &
    Export → Export your data), or drag it onto the window. Star ratings are doubled to
    the 1–10 scale. A movie-match `.toml` ratings file also works, and so does
@@ -46,15 +57,15 @@ Screens:
   how it was worked out (the CLI's `--explain`). For a movie you've rated, your rating
   is shown next to the prediction, which leaves it out as if you hadn't seen it.
 - **My ratings:** what each rating matched on TMDB. Filter by title or group (liked, in
-  between, disliked, not matched) and sort by rating, title or year. **Fix** a wrong or
-  missing match by pasting the TMDB link or id. **Re-sync from Letterboxd** with a newer `ratings.csv`:
-  matches already found (or fixed) are kept, and it shows which ratings are new,
-  re-rated or removed, then how each film's score moved on Upcoming and Recent.
+  between, disliked, not matched) and sort by rating, title or release date. **Fix** a
+  wrong or missing match by pasting the TMDB link or id. **Re-sync from Letterboxd** with
+  a newer `ratings.csv`: matches already found (or fixed) are kept, and it shows which
+  ratings are new, re-rated or removed, then how scores moved on Upcoming and Recent.
   **Sync recent ratings** does the same from your Letterboxd feed (adds and updates
   only).
-- **Settings:** a Movie Match server or an API key, how many pages of upcoming, recent
-  and popular movies to use, an optional country for cinema releases, whether to reuse
-  downloads, and clearing downloaded data.
+- **Settings:** a Movie Match server or an API key, your Letterboxd username, how many
+  pages of upcoming, recent and popular movies to use, an optional country for cinema
+  releases, whether to reuse downloads, and clearing downloaded data.
 
 Everything is kept on your computer in the app-data folder (`%APPDATA%\movie-match\data`
 on Windows): `settings.json` (including the API key), `ratings.json` (your imported
@@ -75,19 +86,19 @@ answers only the TMDB requests the app makes and caches the answers for everyone
 cargo run --release -p movie-match-server    # uses TMDB_API_KEY from .env; listens on 127.0.0.1:8765
 ```
 
-With the server running elsewhere (such as on a home server), `cargo dev` builds and
-opens the app, which uses the server saved in its Settings:
+Then set **Settings → Movie Match server** in the app to `http://127.0.0.1:8765`, or run
+the CLI with `--server http://127.0.0.1:8765`.
 
-```bash
-cargo dev
-```
+**On another machine,** such as a home server, add `--listen 0.0.0.0:8765` to accept
+connections from the network, and use that machine's address in the app. There's no login
+or rate limiting yet, so only do this on a network you trust and don't open it to the
+internet. `/health` answers `ok`, for uptime monitors.
 
-In the app, set **Settings → Movie Match server** to `http://127.0.0.1:8765` (or run
-the CLI with `--server http://127.0.0.1:8765`). It listens only on this computer by
-default; `--listen 0.0.0.0:8765` opens it to the network, but there's no rate limiting
-yet, so only do that on a network you trust.
+**Updating it:** scoring runs in the app, so most app updates don't need a server update.
+The server does need one when the app starts making a new kind of TMDB request: until
+then it refuses that request with a 403.
 
-## Getting started
+## Command line
 
 1. Install Rust: https://rustup.rs
 2. Get a free TMDB API key: https://www.themoviedb.org/settings/api
@@ -110,13 +121,15 @@ yet, so only do that on a network you trust.
    ```
 
    Options: `--recent` ranks recent releases instead, `--region US` keeps upcoming films
-   with a cinema release in that country, `--pages 3` rates more upcoming releases (20 per page),
-   `--reference-pages 10` uses more popular movies to judge how rare each feature is,
-   `-n 50` shows more results. Downloads are cached in `data/cache/` (upcoming and
-   popular lists for a day, movie details for 3 days); `--refresh` re-downloads and
-   `--no-cache` skips the cache. `--explain "By Any Means"` shows how one movie's score
-   was worked out: its 20 nearest rated movies with similarity, weight, your rating
-   and shared features (any title TMDB can find works). See `cargo run -- --help`.
+   with a cinema release in that country, `--pages 3` rates more upcoming releases (20
+   per page), `--reference-pages 10` uses more popular movies to judge how rare each
+   feature is, `-n 50` shows more results. Downloads are cached in `data/cache/` (movie
+   lists for a day, movie details for 3 days, people's filmographies for 30);
+   `--refresh` re-downloads and `--no-cache` skips the cache.
+
+   `--explain "By Any Means"` shows how one movie's score was worked out: its 20 nearest
+   rated movies with similarity, weight, your rating and shared features (any title TMDB
+   can find works). See `cargo run -- --help`.
 
    Sample output:
 
@@ -126,7 +139,14 @@ yet, so only do that on a network you trust.
           but resembles Some Movie, which you rated 3/10
    ```
 
-Run the tests with `cargo test`.
+## Development
+
+```bash
+cargo dev                                                  # build the app (release) and open it
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --all                                           # never touches the network
+```
 
 ## How scoring works
 
@@ -137,7 +157,7 @@ Run the tests with `cargo test`.
    ("aggressive", "farcical", …, see `TONE_KEYWORDS`) count only 0.4, since they describe
    feel rather than content. See `FieldWeights`.
 3. **Rarity (IDF).** Each token is also weighted by how rare it is across the shared
-   catalog (the upcoming releases plus a few pages of popular movies), using
+   catalog (upcoming and recent releases plus a few pages of popular movies), using
    `ln((1 + N) / (1 + df)) + 1`. Sharing a director counts far more than sharing "Drama".
 4. **Similarity rating.** Every rated movie is kept as its own vector. For each release
    separately, the 20 rated movies most similar to it are picked by similarity alone,
@@ -146,9 +166,9 @@ Run the tests with `cargo test`.
    divided by the closest one's, **squared**: the closest counts 1.0, one half as
    similar counts 0.25 (raw similarities between different films are tiny, often under
    0.1, so only their ratios matter). A low rating counts as much as an equally similar
-   high one. Rated movies tied for the
-   last of the 20 places (say 60 dramas a release shares only "Drama" with) are all
-   kept and split the places left, so the order of your ratings file never matters.
+   high one. Rated movies tied for the last of the 20 places (say 60 dramas a release
+   shares only "Drama" with) are all kept and split the places left, so the order of
+   your ratings file never matters.
 
    The similarity rating is the weighted average of those neighbours' ratings, blended
    with your overall average only by **how many** neighbours there are:
@@ -171,11 +191,12 @@ Run the tests with `cargo test`.
    leave-one-out on MovieLens (610 users), this misses by 1.26 points on average
    against 1.36 for similarity alone, and orders each user's films about twice as well.
    Against standard recommenders (baseline, item k-NN, SVD) on a time split, see
-   [BENCHMARK.md](BENCHMARK.md). `--explain` prints the breakdown. Constants live in `scoring.rs`.
+   [BENCHMARK.md](BENCHMARK.md). `--explain` prints the breakdown. Constants live in
+   `scoring.rs`.
 8. **Explanation.** The output names the most similar liked movie and the three shared
    features that contributed most, plus the most similar disliked movie among the 20.
 
-The upcoming and popular lists and the rarity table are the same for every user, so
+The movie lists and the rarity table are the same for every user, so
 they're built once (`Catalog`) and only the rated movies are per user. Movies you've
 rated are never recommended back to you.
 
@@ -248,36 +269,47 @@ ranking against each other.
 │   ├── tmdb_errors.rs          # TMDB errors never reveal the API key
 │   ├── tmdb_proxy.rs           # test clients bypass proxy env vars
 │   ├── common/                 # test movie builders, local TMDB stand-in server
-│   └── fixtures/               # sample TMDB JSON responses
+│   └── fixtures/               # sample TMDB response and Letterboxd feed
 ├── data/
 │   └── liked_movies.example.toml
-├── .github/workflows/ci.yml    # build, lint and test on every push
+├── docs/                       # the benchmark chart
+├── .github/workflows/ci.yml    # format, lint and test on every PR and push to master
 ├── .github/workflows/release.yml # Windows exe on every v* tag
 ├── .github/workflows/agent.yml # agent review on every PR
-├── .env.example
-└── .gitignore
+├── BENCHMARK.md                # Movie Match vs standard recommenders
+├── CLAUDE.md                   # notes for AI coding agents
+└── .env.example
 ```
 
 ## Roadmap
 
-- [x] Look up liked movies on TMDB and build a real taste profile
-- [x] Score with keywords, director and cast, not just genres
-- [x] Cache TMDB details and the shared catalog so repeat runs are faster
-- [x] Ratings, with disliked movies lowering the score
-- [x] Explain each score
-- [x] Import Letterboxd ratings
-- [x] Desktop app
-- [x] Search any movie and explain its score
-- [x] Recent releases, scored from their audience adjusted to your taste
-- [x] Track records of cast and crew for unreleased films
-- [x] Local Movie Match server, so the app needs no TMDB key
-- [ ] Run the server on an always-on machine (needs rate limiting first)
-- [ ] Import from Trakt
+Done:
+
+- [x] Scores from genres, keywords, cast and crew, with an explanation for each
+- [x] Cast and crew track records for unreleased films
+- [x] Audience scores adjusted to your taste for released ones
+- [x] Desktop app, with search for any movie
+- [x] Letterboxd import, re-sync and username sync, showing what changed
+- [x] Server, so the app needs no TMDB key
+- [x] Benchmark against standard recommenders
+- [x] Filtering and sorting for the lists and your ratings
+
+Next:
+
+- [ ] Mark films as not interested
+- [ ] Where to watch
+- [ ] Trailer and news links
+- [ ] Release alerts for high-scoring upcoming films (needs ratings and scoring on the
+  server)
+- [ ] Web app, home network only first (a login and rate limiting before it's public)
+
+Maybe later:
+
+- [ ] Track predicted against actual ratings over time
 - [ ] General recommendations (released movies you haven't seen)
 - [ ] Tune field weights against MovieLens ratings
+- [ ] Import from Trakt
 - [ ] Optional LLM pass for nuanced scores with a short explanation
-- [ ] "Did you like it?" feedback to improve future scores
-- [ ] Web UI
 
 Tried and left out: plot-summary similarity with text embeddings (MiniLM). Blended
 into the similarity rating it improved MovieLens accuracy by only about 0.02 points,
