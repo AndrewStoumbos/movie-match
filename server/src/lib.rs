@@ -5,6 +5,8 @@
 //! and status through, and caches successful answers for everyone: the catalog and
 //! track records are the same for every user, so one fetch serves them all.
 
+pub mod web;
+
 use std::sync::Arc;
 use std::time::Duration;
 

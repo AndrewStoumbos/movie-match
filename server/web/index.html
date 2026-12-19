@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Movie Match</title>
+    <link rel="icon" href="/icon.png" />
+    <link rel="apple-touch-icon" href="/icon.png" />
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to the films</a>
+    <header>
+      <a class="brand" href="#upcoming"><img src="/icon.png" alt="" width="28" height="28" />Movie Match</a>
+      <nav aria-label="Pages">
+        <a href="#upcoming">Upcoming</a>
+        <a href="#recent">Recent</a>
+        <a href="#search">Search<span class="wide"> any movie</span></a>
+        <a href="#ratings"><span class="wide">My ratings</span><span class="narrow">Ratings</span></a>
+        <a href="#settings">Settings</a>
+      </nav>
+      <p id="status" role="status"></p>
+    </header>
+    <div id="notice" role="status" hidden></div>
+    <main id="main" tabindex="-1">
+      <noscript>Movie Match needs JavaScript turned on.</noscript>
+    </main>
+    <footer>
+      Film data from <a href="https://www.themoviedb.org/" rel="noopener">TMDB</a>. This product uses the TMDB API but
+      is not endorsed or certified by TMDB.
+    </footer>
+    <input id="file" type="file" accept=".csv,.toml,.json" hidden />
+  </body>
+</html>

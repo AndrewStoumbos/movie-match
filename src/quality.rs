@@ -4,6 +4,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use serde::Serialize;
+
 use crate::evaluate::spearman;
 use crate::features::FieldWeights;
 use crate::tmdb::{CreditedFilm, MovieDetails};
@@ -54,7 +56,8 @@ impl Default for EstimateSettings {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Role {
     Director,
     Writer,
@@ -71,7 +74,7 @@ pub struct Credit {
 }
 
 /// One person's track record behind an estimate (see [`records`]).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PersonRecord {
     pub person: u64,
     pub name: String,

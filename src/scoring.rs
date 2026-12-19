@@ -14,6 +14,8 @@
 
 use std::collections::HashMap;
 
+use serde::Serialize;
+
 use crate::features;
 use crate::profile::{RatedVector, TasteProfile};
 use crate::quality::PersonRecord;
@@ -68,7 +70,8 @@ pub const ESTIMATE_BELOW: f32 = 0.2;
 pub const AUDIENCE_FROM: f32 = 0.8;
 
 /// What a score mostly rests on, by its audience share (see [`audience_share`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Basis {
     /// Under [`ESTIMATE_BELOW`]: similarity and track record, few or no votes.
     Estimate,
@@ -102,7 +105,7 @@ pub struct TrackRecords {
 }
 
 /// How a film's score was put together.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Breakdown {
     /// The similarity rating, 0 to 10 (see [`predict`]).
     pub similarity: f32,
@@ -122,7 +125,7 @@ pub struct Breakdown {
     pub rating: f32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TrackRecordNudge {
     /// The film's estimated audience score from its cast and crew's earlier films.
     pub estimate: f32,
@@ -134,7 +137,7 @@ pub struct TrackRecordNudge {
     pub people: Vec<PersonRecord>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AudienceView {
     /// TMDB audience score, 0 to 10.
     pub score: f32,
@@ -384,7 +387,7 @@ pub fn score_detailed<'a>(
 }
 
 /// A candidate's prediction spelled out neighbour by neighbour, for `--explain`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Explanation {
     pub score: u8,
     pub predicted_rating: f32,
@@ -400,7 +403,7 @@ pub struct Explanation {
     pub neighbours: Vec<ExplainedNeighbour>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ExplainedNeighbour {
     pub title: String,
     pub rating: f32,

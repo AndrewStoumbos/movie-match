@@ -71,6 +71,20 @@ pub fn is_not_found(err: &anyhow::Error) -> bool {
         .any(|e| e.status() == Some(reqwest::StatusCode::NOT_FOUND))
 }
 
+/// A TMDB movie id from a bare number or a movie link like
+/// `themoviedb.org/movie/603-the-matrix`. Anything else, such as a TV link
+/// (`/tv/1399`), is rejected rather than guessed at.
+pub fn parse_movie_id(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let digits: String = match text.rsplit_once("/movie/") {
+        Some((_, tail)) => tail.chars().take_while(char::is_ascii_digit).collect(),
+        None if text.chars().all(|c| c.is_ascii_digit()) => text.to_string(),
+        None => return None,
+    };
+    digits.parse().ok().filter(|id| *id > 0)
+}
+
+#[derive(Clone)]
 pub struct TmdbClient {
     http: reqwest::Client,
     /// `None` when talking to a Movie Match server, which adds its own key.

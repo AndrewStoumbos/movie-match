@@ -1,18 +1,23 @@
 # movie-match
 
 Rust CLI that rates upcoming movie releases (from TMDB) by how well they match
-movies the user likes. See README.md for the roadmap.
+movies the user likes, with a desktop app and a website on the same library. See
+README.md for the roadmap.
 
 ## Layout
 - `src/main.rs`   CLI entry point (clap). Keep it thin; logic lives in the library.
 - `src/lib.rs`    library root
 - `src/config.rs` settings from env / `.env` (`TMDB_API_KEY`)
-- `src/import.rs` `parse_letterboxd_csv`: Letterboxd `ratings.csv` -> `RatedMovie` (stars x 2). Pure.
+- `src/import.rs` `parse_ratings` by file name: Letterboxd `ratings.csv` -> `RatedMovie`
+  (stars x 2), movie-match `.toml`, or a saved `ratings.json` with its TMDB matches. Pure.
+- `src/store.rs` `Store`: the user's `ratings.json`, `settings.json` (each front end's own
+  type) and `not_interested.json` in one folder, the same files for the app and the
+  website. Unreadable files are kept as `<name>.bad`.
 - `src/resync.rs` re-sync: `merge` a fresh export into the saved ratings (keeps TMDB ids by
   title + year, ignoring case, same-titled films pairing by equal rating first; reports new / re-rated / removed as `RatingChange`s) and
   `ranking_changes` (films whose score changed, biggest first, then joined / left).
-  The app keeps the ranking from before a re-sync and compares once the new one
-  finishes. `update` applies a Letterboxd feed's recent ratings: adds and re-rates,
+  `Resync` keeps the ranking from before a re-sync, compares once the new one finishes,
+  and covers overlapping re-syncs. `update` applies a Letterboxd feed's recent ratings: adds and re-rates,
   never removes, keeps saved TMDB ids and rows in place. Pure.
 - `src/letterboxd.rs` `LetterboxdClient::recent_ratings` reads a member's public RSS feed
   (`letterboxd.com/<username>/rss/`, no login; only the latest diary entries) via
@@ -85,13 +90,13 @@ movies the user likes. See README.md for the roadmap.
   `MovieExplanation`; a movie the user rated is left out of its own prediction (profile and
   shift), and `your_rating` carries their rating. Futures must stay `Send` (the app runs them
   on a multi-threaded runtime): stream over owned items, not references.
-- I/O lives only in `tmdb/`, `cache.rs`, `fetch.rs`, `catalog.rs`, `recommend.rs`, `letterboxd.rs`.
+- I/O lives only in `tmdb/`, `cache.rs`, `store.rs`, `fetch.rs`, `catalog.rs`, `recommend.rs`,
+  `letterboxd.rs`.
 - `src/tmdb/`     TMDB API client (`mod.rs`) and response types (`models.rs`)
 - `tests/`        integration tests; builders in `tests/common/`, JSON in `tests/fixtures/`
 - `app/`          desktop app crate `movie-match-app` (eframe/egui), binary `movie-match`.
-  `app.rs` screens, `jobs.rs` background tasks, `store.rs` files in the app-data folder
-  (settings incl. API key, ratings with found TMDB ids, films not interested in, cache). UI only: logic goes in
-  the library. Icon: `app/assets/make-icon.ps1` draws `icon.png` (window) and `icon.ico`
+  `app.rs` screens, `jobs.rs` background tasks, `store.rs` its settings (incl. API key)
+  and app-data folder. UI only: logic goes in the library. Icon: `app/assets/make-icon.ps1` draws `icon.png` (window) and `icon.ico`
   (embedded in the exe by `app/build.rs` via winresource); edit the script, not the images.
 
 - `server/`       server crate `movie-match-server` (axum): holds `TMDB_API_KEY` and answers
@@ -104,6 +109,15 @@ movies the user likes. See README.md for the roadmap.
   `127.0.0.1:8765` by default; no rate limiting yet, so don't expose it beyond the machine
   without adding some.
 
+- `server/src/web.rs` the website: one user, no login, for a home network only. `Web` holds
+  the state behind a mutex (never held across an `.await`), ranks in the background
+  (`RankingJob` ids drop replaced jobs), and ranks + syncs daily (`keep_fresh`). JSON API
+  under `/api`; changes need the `x-movie-match` header, so other sites can't make them.
+  `version` goes up when pages should reload. `server/web/` is plain HTML/CSS/JS built
+  into the binary, no build step: keep wording in step with `app.rs`, and put outside
+  text in as text (`h()`), never HTML. A new feature goes in the library first, then both
+  front ends.
+
 - `xtask/`        `cargo dev` (alias in `.cargo/config.toml`): release-builds the app and
   opens it. No local server: the app uses the server saved in its Settings (the home
   server). Std only.
@@ -111,7 +125,8 @@ movies the user likes. See README.md for the roadmap.
 ## Commands
 - Build: `cargo build`
 - Build and open the app (release): `cargo dev`
-- Run the server: `cargo run -p movie-match-server` (key from `TMDB_API_KEY` / `.env`); the
+- Run the website and server: `cargo run -p movie-match-server` (key from `TMDB_API_KEY` /
+  `.env`), then open http://127.0.0.1:8765; the
   app's Settings → "Movie Match server", or the CLI's `--server`, points at it
 - Run the desktop app: `cargo run -p movie-match-app` (release exe:
   `cargo build --release -p movie-match-app`)

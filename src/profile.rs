@@ -59,7 +59,13 @@ pub fn load_rated_movies(path: &Path) -> Result<Vec<RatedMovie>> {
 /// Parses and validates the TOML ratings format (see `data/liked_movies.example.toml`).
 pub fn parse_rated_movies(text: &str) -> Result<Vec<RatedMovie>> {
     let file: RatingsFile = toml::from_str(text)?;
-    for (i, movie) in file.movies.iter().enumerate() {
+    check_rated_movies(&file.movies)?;
+    Ok(file.movies)
+}
+
+/// Fails on an entry that can't be looked up, or rated outside 0.5 to 10.
+pub fn check_rated_movies(movies: &[RatedMovie]) -> Result<()> {
+    for (i, movie) in movies.iter().enumerate() {
         let entry = i + 1;
         let no_title = movie.title.as_deref().is_none_or(|t| t.trim().is_empty());
         if movie.tmdb_id.is_none() && no_title {
@@ -74,7 +80,7 @@ pub fn parse_rated_movies(text: &str) -> Result<Vec<RatedMovie>> {
             }
         }
     }
-    Ok(file.movies)
+    Ok(())
 }
 
 /// A rated movie with its full TMDB details.

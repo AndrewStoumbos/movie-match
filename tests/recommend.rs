@@ -523,3 +523,41 @@ async fn ranking_reports_each_stage_in_order_with_the_people_looked_up() {
         ]
     );
 }
+
+fn titled(title: &str, tmdb_id: Option<u64>) -> RatedMovie {
+    RatedMovie {
+        title: Some(title.into()),
+        tmdb_id,
+        ..RatedMovie::default()
+    }
+}
+
+/// Whether saving `ids` onto `movies` changed them.
+fn saved(movies: &mut [RatedMovie], ids: &[Option<u64>]) -> bool {
+    let resolved = Resolved {
+        ids: ids.to_vec(),
+        ..Resolved::default()
+    };
+    resolved.save_ids(movies)
+}
+
+#[test]
+fn resolved_ids_are_saved_in_order() {
+    let mut movies = vec![titled("Alien", None), titled("Heat", Some(949))];
+    assert!(saved(&mut movies, &[Some(348), Some(949)]));
+    assert_eq!(movies[0].tmdb_id, Some(348));
+    assert_eq!(movies[1].tmdb_id, Some(949));
+    // Nothing new: nothing to save.
+    assert!(!saved(&mut movies, &[Some(348), Some(949)]));
+    // An id TMDB no longer has comes back as `None` and is cleared.
+    assert!(saved(&mut movies, &[None, Some(949)]));
+    assert_eq!(movies[0].tmdb_id, None);
+}
+
+#[test]
+fn ids_for_a_different_list_are_ignored() {
+    let mut movies = vec![titled("Alien", None), titled("Heat", None)];
+    assert!(!saved(&mut movies, &[Some(603)]));
+    assert!(!saved(&mut movies, &[Some(603), Some(1), Some(2)]));
+    assert!(movies.iter().all(|m| m.tmdb_id.is_none()));
+}

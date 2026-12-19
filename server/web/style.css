@@ -1,0 +1,660 @@
+/* Each film is a cinema ticket: the score sits on the stub, past the perforation. */
+
+:root {
+  --page: #f5f2f7;
+  --ticket: #ffffff;
+  --ink: #211a27;
+  --soft: #675d70;
+  --line: #d9d0e0;
+  --velvet: #a8223f;
+  --velvet-ink: #ffffff;
+  --good: #23784a;
+  --fair: #8d6212;
+  --low: #6b6473;
+  --up: #1f7446;
+  --down: #b0362a;
+  --stub: 5.5rem;
+  --ticket-type: "Bahnschrift", "Avenir Next Condensed", "Roboto Condensed", "Arial Narrow", system-ui, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #17121b;
+    --ticket: #231c29;
+    --ink: #f2edf5;
+    --soft: #b0a5b9;
+    --line: #43384c;
+    --velvet: #f07a8f;
+    --velvet-ink: #1d0a10;
+    --good: #2e8f5a;
+    --fair: #a3741d;
+    --low: #6f6778;
+    --up: #74cf98;
+    --down: #f08f80;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font: 1rem/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  overflow-wrap: anywhere;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+h1,
+h2,
+h3,
+p,
+ul,
+ol {
+  margin: 0;
+}
+
+h1 {
+  font: 600 1.6rem/1.2 var(--ticket-type);
+  text-wrap: balance;
+}
+
+h2 {
+  font: 600 1.2rem/1.3 var(--ticket-type);
+}
+
+h3 {
+  font-size: 1rem;
+}
+
+a {
+  color: var(--velvet);
+  text-underline-offset: 0.15em;
+}
+
+:focus-visible {
+  outline: 3px solid var(--velvet);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+main:focus {
+  outline: none;
+}
+
+.skip {
+  position: absolute;
+  left: -100vw;
+}
+
+.skip:focus {
+  left: 1rem;
+  top: 0.5rem;
+  z-index: 3;
+  background: var(--ticket);
+  padding: 0.5rem 1rem;
+}
+
+.soft {
+  color: var(--soft);
+}
+
+.up {
+  color: var(--up);
+}
+
+.down,
+.error {
+  color: var(--down);
+}
+
+/* Frame */
+
+header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem 1.5rem;
+  padding: 0.5rem max(1rem, calc((100vw - 64rem) / 2));
+  background: var(--page);
+  border-bottom: 1px solid var(--line);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: inherit;
+  font: 600 1.15rem var(--ticket-type);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+nav {
+  display: flex;
+  gap: 0.25rem;
+}
+
+nav a {
+  padding: 0.45rem 0.7rem;
+  border-radius: 6px;
+  color: var(--soft);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+nav a:hover {
+  color: var(--ink);
+}
+
+nav a[aria-current] {
+  background: var(--velvet);
+  color: var(--velvet-ink);
+}
+
+.narrow {
+  display: none;
+}
+
+#status {
+  margin-left: auto;
+  color: var(--soft);
+  font-size: 0.875rem;
+  text-align: right;
+}
+
+.busy::before {
+  content: "";
+  display: inline-block;
+  width: 0.8em;
+  height: 0.8em;
+  margin-right: 0.5em;
+  border: 2px solid var(--line);
+  border-top-color: var(--velvet);
+  border-radius: 50%;
+  vertical-align: -0.1em;
+  animation: turn 0.9s linear infinite;
+}
+
+@keyframes turn {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .busy::before {
+    animation-duration: 4s;
+  }
+}
+
+main,
+footer,
+#notice {
+  max-width: 64rem;
+  margin: 0 auto;
+  padding: 1.25rem 1rem;
+}
+
+#notice {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-top: 1rem;
+  padding: 0.6rem 1rem;
+  width: calc(100% - 2rem);
+  max-width: 62rem;
+  background: var(--ticket);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--velvet);
+  border-radius: 6px;
+}
+
+footer {
+  color: var(--soft);
+  font-size: 0.8rem;
+}
+
+.stack {
+  display: grid;
+  gap: 0.75rem;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* Controls */
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button,
+select,
+input:not([type="checkbox"]) {
+  min-height: 2.5rem;
+  padding: 0.35rem 0.75rem;
+  background: var(--ticket);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+button {
+  flex-shrink: 0;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  border-color: var(--velvet);
+}
+
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+button.main {
+  background: var(--velvet);
+  border-color: var(--velvet);
+  color: var(--velvet-ink);
+}
+
+button.small {
+  min-height: 2.1rem;
+  padding: 0.2rem 0.65rem;
+  font-size: 0.875rem;
+}
+
+input[type="checkbox"] {
+  width: 1.15rem;
+  height: 1.15rem;
+  accent-color: var(--velvet);
+}
+
+input[type="number"] {
+  width: 5rem;
+}
+
+input[type="search"],
+input[type="text"] {
+  width: min(20rem, 100%);
+}
+
+input.code {
+  width: 5rem;
+  text-transform: uppercase;
+}
+
+/* The menus are redrawn on their own but sit in the same row as the rest. */
+.row > .row {
+  display: contents;
+}
+
+label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+summary {
+  cursor: pointer;
+  padding: 0.35rem 0;
+}
+
+/* Tickets */
+
+.tickets {
+  display: grid;
+  gap: 0.85rem;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 0;
+  list-style: none;
+}
+
+.ticket {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) var(--stub);
+  gap: 1rem;
+  padding: 0.9rem 0 0.9rem 0.9rem;
+  background: var(--ticket);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+/* The notches at either end of the perforation. */
+.ticket::before,
+.ticket::after {
+  content: "";
+  position: absolute;
+  right: calc(var(--stub) - 0.55rem);
+  width: 1.1rem;
+  height: 1.1rem;
+  background: var(--page);
+  border: 1px solid var(--line);
+  border-radius: 50%;
+}
+
+.ticket::before {
+  top: -0.65rem;
+}
+
+.ticket::after {
+  bottom: -0.65rem;
+}
+
+.stub {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.15rem;
+  margin: -0.9rem 0;
+  padding: 1rem 0.25rem;
+  border-left: 2px dashed var(--line);
+  color: var(--soft);
+  font-size: 0.8rem;
+  text-align: center;
+}
+
+.score {
+  min-width: 3.4rem;
+  padding: 0.35rem 0.4rem;
+  border-radius: 6px;
+  background: var(--low);
+  color: #fff;
+  font: 600 1.9rem/1 var(--ticket-type);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.score.good {
+  background: var(--good);
+}
+
+.score.fair {
+  background: var(--fair);
+}
+
+.poster {
+  width: 5.5rem;
+  aspect-ratio: 2 / 3;
+  border-radius: 4px;
+  background: var(--page);
+  object-fit: cover;
+}
+
+.poster.none {
+  display: grid;
+  place-items: center;
+  color: var(--soft);
+  font-size: 0.75rem;
+}
+
+.details {
+  display: grid;
+  align-content: start;
+  gap: 0.35rem;
+}
+
+.details h2 span {
+  color: var(--soft);
+  font: 400 0.9rem system-ui, sans-serif;
+  white-space: nowrap;
+}
+
+.chip {
+  padding: 0.1rem 0.55rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 0.8rem;
+}
+
+.chip.unusual {
+  border-color: var(--fair);
+}
+
+.watch {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.6rem 0.8rem;
+  border-radius: 6px;
+  background: var(--page);
+}
+
+/* Panels, for explanations, re-syncs and settings */
+
+.panel {
+  display: grid;
+  gap: 0.5rem;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 1rem;
+  background: var(--ticket);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.panel ol,
+.panel ul {
+  display: grid;
+  gap: 0.5rem;
+  padding-left: 1.4rem;
+}
+
+.share {
+  display: flex;
+  height: 0.75rem;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--line);
+}
+
+.share svg {
+  width: 100%;
+  height: 100%;
+  fill: var(--velvet);
+}
+
+.searching {
+  display: grid;
+  gap: 1.25rem;
+  align-items: start;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.searching.both {
+  grid-template-columns: 17rem minmax(0, 1fr);
+}
+
+.results {
+  display: grid;
+  padding: 0;
+  list-style: none;
+}
+
+.results a {
+  display: block;
+  padding: 0.5rem 0.75rem;
+  border-radius: 6px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.results a:hover {
+  background: var(--ticket);
+}
+
+.results a[aria-current] {
+  background: var(--ticket);
+  box-shadow: inset 3px 0 var(--velvet);
+}
+
+/* My ratings */
+
+.ratings {
+  display: grid;
+  padding: 0;
+  list-style: none;
+}
+
+.ratings li {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) 4rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.25rem 1rem;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.ratings b {
+  font: 600 1.1rem var(--ticket-type);
+  font-variant-numeric: tabular-nums;
+}
+
+.ratings form {
+  grid-column: 1 / -1;
+}
+
+/* Settings */
+
+.field {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.field input {
+  justify-self: start;
+}
+
+.dropping main {
+  outline: 3px dashed var(--velvet);
+  outline-offset: -0.5rem;
+}
+
+@media (max-width: 46rem) {
+  body {
+    padding-bottom: calc(3.5rem + env(safe-area-inset-bottom));
+  }
+
+  header {
+    padding: 0.4rem 1rem;
+  }
+
+  nav {
+    position: fixed;
+    inset: auto 0 0;
+    gap: 0;
+    padding: 0.3rem 0.25rem calc(0.3rem + env(safe-area-inset-bottom));
+    background: var(--page);
+    border-top: 1px solid var(--line);
+  }
+
+  nav a {
+    flex: 1;
+    padding: 0.6rem 0.15rem;
+    font-size: 0.85rem;
+    text-align: center;
+  }
+
+  .wide {
+    display: none;
+  }
+
+  .narrow {
+    display: inline;
+  }
+
+  /* Torn across instead: poster, title and score, then the details full width. */
+  .ticket {
+    grid-template-columns: 4rem minmax(0, 1fr) auto;
+    gap: 0.4rem 0.75rem;
+    padding: 0.75rem;
+  }
+
+  .ticket::before,
+  .ticket::after {
+    display: none;
+  }
+
+  .ticket .poster {
+    grid-row: 1 / span 2;
+    width: 4rem;
+  }
+
+  .ticket .stub {
+    grid-area: 1 / 3 / span 2;
+    justify-content: start;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .ticket .details {
+    display: contents;
+  }
+
+  .ticket h2 {
+    grid-area: 1 / 2;
+  }
+
+  .ticket .details > :nth-child(2) {
+    grid-area: 2 / 2;
+    align-self: start;
+  }
+
+  .ticket .details > :nth-child(n + 3) {
+    grid-column: 1 / -1;
+  }
+
+  .ticket .details > :nth-child(3) {
+    margin: 0.35rem -0.75rem 0;
+    padding: 0.75rem 0.75rem 0;
+    border-top: 2px dashed var(--line);
+  }
+
+  .score {
+    min-width: 2.9rem;
+    font-size: 1.6rem;
+  }
+
+  .row > input[type="search"],
+  .row > input[type="text"] {
+    flex: 1 1 10rem;
+  }
+
+  .searching.both {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* The film picked comes first; the other results follow it. */
+  .searching.both .results {
+    order: 2;
+  }
+
+  .ratings li {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+
+  .ratings .match {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+}

@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use anyhow::{Context, Result};
 use futures::stream::{self, StreamExt};
+use serde::Serialize;
 
 use crate::benchmark::{self, BenchmarkReport};
 use crate::catalog::{Catalog, CatalogOptions};
@@ -41,6 +42,25 @@ pub struct Resolved {
     pub ids: Vec<Option<u64>>,
 }
 
+impl Resolved {
+    /// Writes the ids found onto `movies`, the ratings they were resolved from (one id
+    /// per rating, in order). Returns whether anything changed. Ids for a list of a
+    /// different length can't belong to these ratings, so they're ignored.
+    pub fn save_ids(&self, movies: &mut [RatedMovie]) -> bool {
+        if movies.len() != self.ids.len() {
+            return false;
+        }
+        let mut changed = false;
+        for (movie, id) in movies.iter_mut().zip(&self.ids) {
+            if movie.tmdb_id != *id {
+                movie.tmdb_id = *id;
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Ranking {
     pub resolved: Resolved,
@@ -52,7 +72,8 @@ pub struct Ranking {
 }
 
 /// The steps of a ranking, reported as each starts (see [`rank_upcoming_reporting`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Stage {
     /// Listing upcoming, recent and popular movies (cached for a day).
     Catalog,

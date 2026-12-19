@@ -1,0 +1,1115 @@
+// The website's pages. Every score and list comes from the server's /api; this only
+// draws it. Text from TMDB or Letterboxd always goes in as text, never as HTML.
+"use strict";
+
+// ---- Building blocks ---------------------------------------------------------------
+
+/** An element with attributes (`onclick` and the like are listeners) and children. */
+function h(tag, attrs = {}, ...children) {
+  const element = document.createElement(tag);
+  for (const [name, value] of Object.entries(attrs)) {
+    if (value === false || value == null) continue;
+    if (name.startsWith("on")) element.addEventListener(name.slice(2), value);
+    else if (name === "value" || name === "checked") element[name] = value;
+    else element.setAttribute(name, value === true ? "" : value);
+  }
+  element.append(...children.flat(Infinity).filter((child) => child != null && child !== false));
+  return element;
+}
+
+const button = (text, onclick, attrs = {}) => h("button", { type: "button", onclick, ...attrs }, text);
+const link = (text, href) => h("a", { href, target: "_blank", rel: "noopener noreferrer" }, text);
+const soft = (...text) => h("p", { class: "soft" }, ...text);
+const busy = (text) => h("p", { class: "busy soft" }, text);
+
+/** A labelled dropdown of [value, text] pairs. */
+function select(label, options, value, onchange) {
+  return h(
+    "select",
+    { "aria-label": label, onchange: (event) => onchange(event.target.value) },
+    options.map(([option, text]) => h("option", { value: option, selected: option === value }, text)),
+  );
+}
+
+async function api(path, { body, text, ...options } = {}) {
+  const changes = options.method === "POST";
+  let response;
+  try {
+    response = await fetch(`/api/${path}`, {
+      ...options,
+      headers: changes ? { "X-Movie-Match": "1", "Content-Type": text == null ? "application/json" : "text/plain" } : {},
+      body: changes ? (text ?? JSON.stringify(body ?? {})) : undefined,
+    });
+  } catch {
+    throw new Error("Couldn't reach the Movie Match server. Check that it's running and you're on the same network.");
+  }
+  const answer = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(answer?.error ?? `The server answered with an error (${response.status}).`);
+  return answer;
+}
+
+const query = (values) =>
+  new URLSearchParams(Object.entries(values).filter(([, value]) => value !== "" && value != null && value !== false));
+
+/** Sends a change, says what it did, and shows the result. Returns whether it worked. */
+async function change(path, options = {}) {
+  try {
+    const { message } = await api(path, { method: "POST", ...options });
+    if (message) notify(message);
+    await refresh();
+    return true;
+  } catch (error) {
+    notify(error.message, true);
+    return false;
+  }
+}
+
+// ---- Wording, the same as the desktop app's -------------------------------------------
+
+const rating = (value) => (Number.isInteger(value) ? String(value) : value.toFixed(1));
+const signed = (value) => (value < 0 ? "−" : "+") + Math.abs(value).toFixed(1);
+const percent = (share) => `${Math.round(share * 100)}%`;
+const year = (date) => date.slice(0, 4) || "unknown year";
+const titled = ({ title, year }) => (year ? `${title} (${year})` : title);
+const plural = (count, one) => `${count} ${one}${count === 1 ? "" : "s"}`;
+const roles = { director: "director", writer: "writer", cast: "actor" };
+
+function month(text) {
+  const date = new Date(`${text}-01T12:00:00`);
+  return Number.isNaN(date.getTime()) ? text : date.toLocaleDateString("en", { month: "long", year: "numeric" });
+}
+
+function released(film) {
+  if (!film.release_date) return "Release date unknown";
+  const date = new Date(`${film.release_date}T12:00:00`);
+  if (Number.isNaN(date.getTime())) return film.release_date;
+  return date.toLocaleDateString("en", { day: "numeric", month: "short", year: "numeric" });
+}
+
+function shorten(text, most = 240) {
+  if (text.length <= most) return text;
+  const cut = text.slice(0, most);
+  return `${cut.slice(0, cut.lastIndexOf(" ") > 0 ? cut.lastIndexOf(" ") : most)}…`;
+}
+
+function stageText(stage) {
+  if (stage === "ratings") return "Matching your ratings to TMDB…";
+  if (stage === "scoring") return "Scoring…";
+  if (stage?.track_records) {
+    return `Looking up ${stage.track_records.people.toLocaleString("en")} cast and crew's earlier films…`;
+  }
+  return "Listing upcoming and recent movies…";
+}
+
+const reasonsText = (reasons) => reasons.map(([label, value]) => `${label} ${signed(value)}`).join(", ");
+const shiftTotal = (shift) => shift.average + shift.features;
+
+function audienceText({ score, shift }) {
+  const reasons = reasonsText(shift.reasons);
+  return `Audience ${score.toFixed(1)}, ${signed(shiftTotal(shift))} for you${reasons && `: ${reasons}`}`;
+}
+
+function trackRecordText({ people, nudge }) {
+  if (people.length === 0) return null;
+  const text = people
+    .map((person, i) => {
+      const role = roles[person.role];
+      return i === 0
+        ? `${role[0].toUpperCase()}${role.slice(1)} ${person.name}'s earlier films average ${person.record.toFixed(1)}`
+        : `${role} ${person.name}'s ${person.record.toFixed(1)}`;
+    })
+    .join("; ");
+  return `${text} (${signed(nudge)})`;
+}
+
+// ---- Parts of a film -----------------------------------------------------------------
+
+const UNUSUAL =
+  "Little you've rated is like this film, so the similar-movies part says less than usual. Treat the score as a rough guess.";
+
+function chips({ basis, unusual, breakdown }) {
+  const votes = (breakdown.audience?.votes ?? 0).toLocaleString("en");
+  const [text, meaning] = {
+    estimate: [
+      "Estimate",
+      "No or very few audience ratings yet: predicted from the movies you've rated and its cast and crew's earlier films",
+    ],
+    early_audience: [
+      `Early audience · ${votes} votes`,
+      "Partly from its first audience ratings, partly estimated",
+    ],
+    audience: [
+      `Based on ${votes} audience ratings`,
+      "Mostly its audience score, adjusted for how you usually differ from the audience",
+    ],
+  }[basis];
+  return h(
+    "p",
+    { class: "row" },
+    h("span", { class: "chip", title: meaning }, text),
+    unusual && h("span", { class: "chip unusual", title: UNUSUAL }, "Not your usual kind of film"),
+  );
+}
+
+function score(value) {
+  const level = value >= 75 ? "good" : value >= 60 ? "fair" : "";
+  return h(
+    "strong",
+    { class: `score ${level}`, title: "Your predicted rating × 10" },
+    String(value),
+  );
+}
+
+function poster(film) {
+  return film.poster
+    ? h("img", { class: "poster", src: film.poster, alt: "", loading: "lazy", width: 88, height: 132 })
+    : h("div", { class: "poster none" }, "No poster");
+}
+
+/** What's known of each film's trailer and services, by id, while it's showing. */
+const watching = new Map();
+
+/** The button for a film's trailer and services, and the place they show. */
+function watchControls(film) {
+  const place = h("div", { class: "watch", hidden: true });
+  const toggle = button("Trailer & where to watch", () => {
+    if (watching.delete(film.id)) return draw();
+    const entry = {};
+    watching.set(film.id, entry);
+    draw();
+    api(`watch/${film.id}?${query({ title: film.title, release_date: film.release_date })}`)
+      .then((answer) => (entry.answer = answer))
+      .catch((error) => (entry.error = error.message))
+      .finally(draw);
+  }, { class: "small", "aria-expanded": "false" });
+  function draw() {
+    const entry = watching.get(film.id);
+    toggle.setAttribute("aria-expanded", String(Boolean(entry)));
+    place.hidden = !entry;
+    if (entry) place.replaceChildren(...watchDetails(entry));
+  }
+  draw();
+  return [toggle, place];
+}
+
+function watchDetails({ answer, error }) {
+  if (error) return [h("p", { class: "error" }, error)];
+  if (!answer) return [busy("Looking up the trailer and services…")];
+  const trailer = answer.trailer
+    ? h("p", {}, h("b", {}, "Trailer: "), link(answer.trailer.name || "Watch on YouTube", answer.trailer.url))
+    : h(
+        "p",
+        {},
+        "No trailer on TMDB yet. ",
+        answer.trailer_search && link("Search YouTube", answer.trailer_search),
+      );
+  if (answer.services.length === 0) {
+    return [trailer, h("p", {}, `No streaming, rental or purchase listed in ${answer.region} yet.`)];
+  }
+  return [
+    trailer,
+    ...answer.services.map(([how, names]) => h("p", {}, h("b", {}, `${how}: `), names.join(", "))),
+    // TMDB's terms require crediting JustWatch for this data.
+    soft(
+      `Services in ${answer.region}, from `,
+      link("JustWatch", "https://www.justwatch.com"),
+      " · ",
+      link("Links on TMDB", answer.page),
+    ),
+  ];
+}
+
+function ticket(card, hidden) {
+  const { film, breakdown, basis } = card;
+  const [toggle, place] = watchControls(film);
+  const trackRecord = basis !== "audience" && breakdown.track_record && trackRecordText(breakdown.track_record);
+  const like = card.closest_liked;
+  const unlike = card.closest_disliked;
+  const because = card.reasons.length > 0 ? `: ${card.reasons.join(", ")}` : "";
+  return h(
+    "li",
+    { class: "ticket" },
+    poster(film),
+    h(
+      "div",
+      { class: "details" },
+      h("h2", {}, film.title, " ", h("span", {}, released(film))),
+      chips(card),
+      basis !== "estimate" && breakdown.audience && h("p", {}, audienceText(breakdown.audience)),
+      like && h("p", {}, `Like ${like[0]} (you rated ${rating(like[1])}/10)${because}`),
+      trackRecord && h("p", {}, trackRecord),
+      unlike && h("p", { class: "down" }, `But resembles ${unlike[0]}, which you rated ${rating(unlike[1])}/10`),
+      film.overview && soft(shorten(film.overview)),
+      h(
+        "div",
+        { class: "row" },
+        button("Why this score?", () => (location.hash = `#film/${film.id}`), { class: "small" }),
+        toggle,
+        button(
+          hidden ? "Bring back" : "Not interested",
+          async (event) => {
+            event.target.disabled = true;
+            const worked = await change("interest", { body: { id: film.id, interested: hidden } });
+            if (!worked) event.target.disabled = false;
+            else if (hidden) notify(`"${film.title}" is back in your lists.`);
+            else notify(`Hid "${film.title}". Tick "Show not interested" above the list to bring it back.`);
+          },
+          { class: "small" },
+        ),
+      ),
+      place,
+    ),
+    h("div", { class: "stub" }, score(card.score), h("span", {}, `#${card.place}`)),
+  );
+}
+
+// ---- Upcoming and Recent ----------------------------------------------------------------
+
+const freshFilter = () => ({
+  title: "",
+  genre: "",
+  month: "",
+  min_score: "",
+  hide_unusual: false,
+  not_interested: false,
+});
+const listViews = {
+  upcoming: { filter: freshFilter(), sort: "best_match", limit: "20" },
+  recent: { filter: freshFilter(), sort: "best_match", limit: "20" },
+};
+const LIST_SORTS = [
+  ["best_match", "Best match"],
+  ["earliest_release", "Earliest release"],
+  ["latest_release", "Latest release"],
+  ["title", "Title"],
+];
+const LIST_LIMITS = [
+  ["20", "Top 20"],
+  ["50", "Top 50"],
+  ["", "All"],
+];
+
+function listPage(which) {
+  const view = listViews[which];
+  const heading = h("h1");
+  const about = soft();
+  const controls = h("div");
+  const films = h("div", { class: "stack" });
+  const reload = button("Reload", () => change("rank", { body: { refresh: false } }), {
+    title: "Rank again, reusing downloaded data",
+  });
+  const download = button("Re-download", () => change("rank", { body: { refresh: true } }), {
+    title: "Fetch fresh movie lists and details from TMDB",
+  });
+  // Kept between loads, so typing in the title filter isn't interrupted.
+  const title = h("input", {
+    type: "search",
+    placeholder: "Filter by title",
+    "aria-label": "Filter by title",
+    value: view.filter.title,
+    oninput: later(() => set("title", title.value)),
+  });
+  const least = h("input", {
+    type: "number",
+    min: 0,
+    max: 100,
+    placeholder: "0",
+    value: view.filter.min_score,
+    oninput: later(() => set("min_score", least.value && String(Math.min(100, Math.max(0, Math.round(least.value)))))),
+  });
+  const menus = h("div", { class: "row" });
+  const filters = h(
+    "details",
+    { open: matchMedia("(min-width: 46.01rem)").matches },
+    h("summary", {}, "Filter and sort"),
+    h("div", { class: "row" }, title, h("label", {}, "Score from", least), menus),
+  );
+
+  function set(name, value) {
+    view.filter[name] = value;
+    load();
+  }
+
+  const load = latest(async (current) => {
+    const { ratings, ranking, settings, job } = state;
+    heading.textContent =
+      which === "recent"
+        ? `Recent releases (the last ${plural(settings.recent_months, "month")}), ranked for you`
+        : "Upcoming releases, ranked for you";
+    reload.disabled = download.disabled = Boolean(job) || !ratings;
+    if (!ratings) {
+      controls.replaceChildren();
+      about.textContent = "";
+      return films.replaceChildren(firstImport());
+    }
+    if (!ranking) {
+      controls.replaceChildren();
+      about.textContent = "";
+      return films.replaceChildren(
+        job
+          ? busy(`${stageText(job.stage)} The first run can take a few minutes; later runs are quick.`)
+          : h("p", {}, "Nothing ranked yet. Press Reload to rank your lists."),
+      );
+    }
+    const answer = await api(`lists/${which}?${query({ ...view.filter, sort: view.sort, limit: view.limit })}`);
+    if (!current() || !answer) return;
+    about.textContent =
+      `Based on ${plural(ratings.total, "rated movie")} (${ratings.liked} liked, ${ratings.disliked} disliked) · ` +
+      `${answer.total} ${which} releases, ${which === "recent" ? "released before today" : "out today or later"}. ` +
+      "Scores are your predicted rating × 10.";
+    const filter = view.filter;
+    const genres = answer.genres.map(([id, name]) => [String(id), name]);
+    if (filter.genre && !genres.some(([id]) => id === filter.genre)) genres.push([filter.genre, "No longer listed"]);
+    const controlsShown = [
+      select("Genre", [["", "Any genre"], ...genres], filter.genre, (value) => set("genre", value)),
+      select(
+        "Release month",
+        [["", "Any month"], ...[...new Set([...answer.months, ...(filter.month ? [filter.month] : [])])].map((m) => [m, month(m)])],
+        filter.month,
+        (value) => set("month", value),
+      ),
+      h(
+        "label",
+        { title: "Leaves out films unlike anything you've rated, whose scores are rougher" },
+        h("input", { type: "checkbox", checked: filter.hide_unusual, onchange: (e) => set("hide_unusual", e.target.checked) }),
+        "Hide unusual",
+      ),
+      (answer.hidden > 0 || filter.not_interested) &&
+        h(
+          "label",
+          { title: "Shows only the films you've hidden, to bring any back" },
+          h("input", {
+            type: "checkbox",
+            checked: filter.not_interested,
+            onchange: (e) => set("not_interested", e.target.checked),
+          }),
+          `Show not interested (${answer.hidden})`,
+        ),
+      select("Sort by", LIST_SORTS, view.sort, (value) => {
+        view.sort = value;
+        load();
+      }),
+      select("How many", LIST_LIMITS, view.limit, (value) => {
+        view.limit = value;
+        load();
+      }),
+      Object.values(filter).some(Boolean) &&
+        button("Clear filters", () => {
+          view.filter = freshFilter();
+          title.value = least.value = "";
+          load();
+        }),
+    ];
+    menus.replaceChildren(...controlsShown.filter(Boolean));
+    if (!filters.isConnected) controls.replaceChildren(filters);
+    films.replaceChildren(
+      answer.films.length > 0
+        ? h("ol", { class: "tickets" }, answer.films.map((card) => ticket(card, filter.not_interested)))
+        : h("p", {}, answer.total ? `No ${which} movies match these filters.` : `No ${which} releases found.`),
+    );
+  });
+
+  return {
+    node: h("div", { class: "stack" }, heading, h("div", { class: "row" }, reload, download), about, controls, films),
+    load,
+  };
+}
+
+/** What to do before there are any ratings. */
+function firstImport() {
+  return h(
+    "div",
+    { class: "panel" },
+    h("h2", {}, "Start with your ratings"),
+    h(
+      "p",
+      {},
+      "Movie Match predicts your scores from films you've rated. On Letterboxd, open ",
+      link("Settings → Data", "https://letterboxd.com/settings/data/"),
+      ", export your data, and choose the ratings.csv inside.",
+    ),
+    soft("Coming from the desktop app? Choose its ratings.json instead, which keeps the matches you've fixed."),
+    h("div", { class: "row" }, button("Import ratings…", chooseFile, { class: "main" })),
+  );
+}
+
+// ---- Search any movie, and one film's score ---------------------------------------------
+
+const searching = { text: "", films: null };
+
+function searchPage(id) {
+  const results = h("div");
+  const film = h("div", { class: "stack" });
+  const both = h("div", { class: "searching" }, results, film);
+  const input = h("input", { type: "search", placeholder: "e.g. Dune", "aria-label": "Film title", value: searching.text });
+  const go = h("button", { class: "main" }, "Search");
+  const form = h(
+    "form",
+    {
+      class: "row",
+      onsubmit: async (event) => {
+        event.preventDefault();
+        if (!input.value.trim()) return;
+        searching.text = input.value;
+        go.disabled = true;
+        results.replaceChildren(busy("Searching TMDB…"));
+        try {
+          searching.films = await api(`search?${query({ q: input.value })}`);
+        } catch (error) {
+          notify(error.message, true);
+        }
+        go.disabled = false;
+        drawResults();
+      },
+    },
+    input,
+    go,
+  );
+
+  function drawResults() {
+    const films = searching.films;
+    both.classList.toggle("both", Boolean(films && id));
+    if (!films) return results.replaceChildren();
+    results.replaceChildren(
+      films.length === 0
+        ? h("p", {}, "No TMDB movies match that search.")
+        : h(
+            "ul",
+            { class: "results" },
+            films.map((found) =>
+              h(
+                "li",
+                {},
+                h(
+                  "a",
+                  { href: `#film/${found.id}`, "aria-current": found.id === id && "true" },
+                  `${found.title} (${year(found.release_date)})`,
+                ),
+              ),
+            ),
+          ),
+    );
+  }
+
+  const load = latest(async (current) => {
+    if (!state.ratings) return both.replaceChildren(firstImport());
+    if (!film.parentNode) both.replaceChildren(results, film);
+    if (!id) return;
+    if (!film.hasChildNodes()) film.replaceChildren(busy("Working it out…"));
+    try {
+      const answer = await api(`explain/${id}`);
+      if (current()) film.replaceChildren(...explanation(answer));
+    } catch (error) {
+      if (current()) film.replaceChildren(h("p", { class: "error" }, error.message));
+    }
+  });
+  drawResults();
+  return {
+    node: h(
+      "div",
+      { class: "stack" },
+      h("h1", {}, "Search any movie"),
+      soft("Search TMDB for any movie, then pick one to see how it would score for you."),
+      form,
+      both,
+    ),
+    load,
+  };
+}
+
+function explanation({ film, your_rating: yours, basis, unusual, explanation: found }) {
+  const { breakdown, neighbours } = found;
+  const [toggle, place] = watchControls(film);
+  return [
+    h(
+      "article",
+      { class: "ticket" },
+      poster(film),
+      h(
+        "div",
+        { class: "details" },
+        h("h2", {}, film.title, " ", h("span", {}, released(film))),
+        h("p", {}, `Predicted rating ${found.predicted_rating.toFixed(1)}/10`),
+        yours != null && h("p", {}, h("b", {}, `You rated it ${rating(yours)}/10`)),
+        yours != null && soft("The prediction leaves your rating out, as if you hadn't seen it."),
+        film.overview && soft(film.overview),
+        h("div", { class: "row" }, toggle),
+        place,
+      ),
+      h("div", { class: "stub" }, score(found.score)),
+    ),
+    h(
+      "section",
+      { class: "panel" },
+      h("h2", {}, "How the score was predicted"),
+      chips({ basis, unusual, breakdown }),
+      breakdownDetails(breakdown),
+      unusual && soft(UNUSUAL),
+    ),
+    h(
+      "section",
+      { class: "panel" },
+      h("h2", {}, "Similarity rating"),
+      neighbours.length === 0
+        ? h(
+            "p",
+            {},
+            "Nothing you've rated is similar, so the similarity rating is your overall average " +
+              `(${found.mean_rating.toFixed(1)}/10).`,
+          )
+        : [
+            h(
+              "p",
+              {},
+              `Your ratings of the ${neighbours.length} movies below average ${found.neighbour_rating.toFixed(1)}/10, ` +
+                "with closer movies counting far more: weight = (similarity / closest similarity)².",
+            ),
+            h(
+              "p",
+              {},
+              `Your overall average (${found.mean_rating.toFixed(1)}/10) makes up ${percent(found.overall_share)} of ` +
+                "the similarity rating; it counts more when few movies are similar.",
+            ),
+          ],
+    ),
+    h(
+      "section",
+      { class: "panel" },
+      h("h2", {}, "Most similar movies you've rated"),
+      neighbours.length === 0
+        ? h("p", {}, "None share any features with this movie.")
+        : h(
+            "ol",
+            {},
+            neighbours.map((n) =>
+              h(
+                "li",
+                {},
+                h("b", {}, n.title),
+                ` you rated ${rating(n.rating)}/10 `,
+                h("span", { class: "soft" }, `similarity ${n.similarity.toFixed(3)} · weight ${n.weight.toFixed(2)}`),
+                n.shared.length > 0 && soft(`Shares ${n.shared.join(", ")}`),
+              ),
+            ),
+          ),
+    ),
+  ];
+}
+
+/** The score's parts: the released formula, the unreleased one, and their blend. */
+function breakdownDetails(breakdown) {
+  const { audience, track_record: record, audience_share: share } = breakdown;
+  const similar = 1 - share;
+  const bar = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  const part = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+  part.setAttribute("width", percent(share));
+  part.setAttribute("height", "100%");
+  bar.append(part);
+  const reasons = audience && reasonsText(audience.shift.reasons);
+  return [
+    h("div", { class: "share", "aria-hidden": "true" }, bar),
+    h("p", {}, `${percent(share)} audience · ${percent(similar)} your similar movies`),
+    audience && [
+      h("h3", {}, "From the audience"),
+      h("p", {}, `TMDB audience ${audience.score.toFixed(1)}/10 from ${audience.votes.toLocaleString("en")} votes`),
+      h(
+        "p",
+        {},
+        `${signed(shiftTotal(audience.shift))} for you: you usually rate ${signed(audience.shift.average)} vs the ` +
+          `audience${reasons && `; ${reasons}`}`,
+      ),
+      h("p", {}, `= ${audience.rating.toFixed(1)}`),
+    ],
+    h("h3", {}, "From your similar movies"),
+    h(
+      "p",
+      {},
+      `Similarity rating ${breakdown.similarity.toFixed(1)}/10 from ${breakdown.neighbours} movies you've rated (below)`,
+    ),
+    record
+      ? [
+          h(
+            "p",
+            {},
+            `${signed(record.nudge)} for its cast and crew: their earlier films average ${record.estimate.toFixed(1)}, ` +
+              `a typical film ${record.typical.toFixed(1)}`,
+          ),
+          record.people.length > 0 &&
+            h(
+              "ul",
+              { class: "soft" },
+              record.people.map((person) =>
+                h(
+                  "li",
+                  {},
+                  `${roles[person.role]} ${person.name}: ${person.record.toFixed(1)} over ` +
+                    plural(person.films, "earlier film"),
+                ),
+              ),
+            ),
+        ]
+      : soft("No track record: its cast and crew have no earlier films"),
+    h("p", {}, `= ${breakdown.unreleased.toFixed(1)}`),
+    audience &&
+      h(
+        "p",
+        {},
+        `Blended by votes: ${percent(share)} × ${audience.rating.toFixed(1)} + ${percent(similar)} × ` +
+          `${breakdown.unreleased.toFixed(1)} = ${breakdown.rating.toFixed(1)}`,
+      ),
+  ].flat(Infinity).filter(Boolean);
+}
+
+// ---- My ratings ---------------------------------------------------------------------------
+
+const ratingsView = { title: "", group: "all", sort: "listed" };
+const RATING_SORTS = [
+  ["listed", "File order"],
+  ["highest", "Highest rated"],
+  ["lowest", "Lowest rated"],
+  ["title", "Title"],
+  ["newest", "Newest film"],
+];
+
+function ratingsPage() {
+  const about = h("p");
+  const changes = h("div");
+  const count = soft();
+  const rows = h("div");
+  const body = h("div", { class: "stack" });
+  const title = h("input", {
+    type: "search",
+    placeholder: "Filter by title",
+    "aria-label": "Filter by title",
+    value: ratingsView.title,
+    oninput: later(() => {
+      ratingsView.title = title.value;
+      load();
+    }),
+  });
+  const group = h("span");
+  const sort = select("Sort by", RATING_SORTS, ratingsView.sort, (value) => {
+    ratingsView.sort = value;
+    load();
+  });
+  const sync = button("Sync recent ratings", () => change("sync"), {
+    title: "Adds or updates your latest Letterboxd ratings (your most recent diary entries)",
+  });
+  // A match being fixed, kept through reloads until it's saved or cancelled.
+  let editing = null;
+
+  const load = latest(async (current) => {
+    const { ratings, ranking, settings, syncing } = state;
+    if (!ratings) return body.replaceChildren(firstImport());
+    if (!rows.parentNode) body.replaceChildren(...parts);
+    const liked = `${rating(ratings.liked_from)}+`;
+    const disliked = `${rating(ratings.disliked_up_to)} or less`;
+    about.textContent =
+      `${plural(ratings.total, "rating")} from ${ratings.source}: ${ratings.liked} liked (${liked}), ` +
+      `${ratings.between} in between, ${ratings.disliked} disliked (${disliked}).`;
+    group.replaceChildren(
+      select(
+        "Show",
+        [
+          ["all", "All ratings"],
+          ["liked", `Liked (${liked})`],
+          ["between", "In between"],
+          ["disliked", `Disliked (${disliked})`],
+          ["unmatched", "Not matched"],
+        ],
+        ratingsView.group,
+        (value) => {
+          ratingsView.group = value;
+          load();
+        },
+      ),
+    );
+    sync.hidden = !settings.letterboxd_username;
+    sync.disabled = syncing;
+    changes.replaceChildren(...(state.resync ? [resyncPanel(state.resync)] : []));
+    const found = await api(`ratings?${query(ratingsView)}`);
+    // Redrawing would lose what's typed, so an open edit waits for its own answer.
+    if (!current() || editing) return;
+    count.textContent = found.length < ratings.total ? `${found.length} of ${ratings.total} shown` : "";
+    rows.replaceChildren(
+      found.length > 0
+        ? h("ul", { class: "ratings" }, found.map((row) => ratingRow(row, Boolean(ranking))))
+        : h("p", {}, "No ratings match these filters."),
+    );
+  });
+
+  function ratingRow(row, ranked) {
+    const matched = row.tmdb_id
+      ? link(
+          row.matched ? `${row.matched[0]} (${year(row.matched[1])})` : `TMDB #${row.tmdb_id}`,
+          `https://www.themoviedb.org/movie/${row.tmdb_id}`,
+        )
+      : h("span", { class: ranked ? "error" : "soft" }, ranked ? "Not found on TMDB" : "Not matched yet");
+    const item = h("li");
+    const fix = button("Fix", () => edit(), { class: "small", "aria-label": `Fix the match for ${titled(row)}` });
+    item.append(
+      h("span", {}, titled(row)),
+      h("b", {}, `${rating(row.rating)}/10`),
+      h("span", { class: "match" }, matched),
+      fix,
+    );
+
+    function edit() {
+      editing?.cancel();
+      const input = h("input", {
+        type: "text",
+        placeholder: "themoviedb.org/movie/… link or id",
+        "aria-label": `TMDB link or id for ${titled(row)}`,
+      });
+      const save = async (link) => {
+        const { row: at, title, year } = row;
+        for (const control of form.elements) control.disabled = true;
+        // Closed first, so the reload that follows can redraw the rows.
+        const mine = editing;
+        editing = null;
+        if (await change("match", { body: { row: at, title, year, link } })) return;
+        editing = mine;
+        for (const control of form.elements) control.disabled = false;
+      };
+      const form = h(
+        "form",
+        {
+          class: "row",
+          onsubmit: (event) => {
+            event.preventDefault();
+            if (input.value.trim()) save(input.value);
+          },
+        },
+        input,
+        h("button", { class: "small main" }, "Save"),
+        row.tmdb_id &&
+          button("Clear", () => save(null), {
+            class: "small",
+            title: "Forget this match and look the movie up by title again",
+          }),
+        button("Cancel", () => {
+          editing.cancel();
+          load();
+        }, { class: "small" }),
+      );
+      editing = {
+        cancel() {
+          form.remove();
+          fix.hidden = false;
+          editing = null;
+        },
+      };
+      fix.hidden = true;
+      item.append(form);
+      input.focus();
+    }
+    return item;
+  }
+
+  const parts = [
+    about,
+    h(
+      "div",
+      { class: "row" },
+      button("Re-sync from Letterboxd…", chooseFile, {
+        title: "Choose a newer ratings.csv: shows what changed and how your lists moved",
+      }),
+      sync,
+      link("Letterboxd export page", "https://letterboxd.com/settings/data/"),
+    ),
+    soft(
+      "Wrong or missing match? Press Fix and paste the link from the movie's themoviedb.org page, " +
+        "or Clear to look it up by title again.",
+    ),
+    changes,
+    h("div", { class: "row" }, title, group, sort),
+    count,
+    rows,
+  ];
+  return { node: h("div", { class: "stack" }, h("h1", {}, "My ratings"), body), load };
+}
+
+const MOST_SHOWN = 10;
+
+/** At most `MOST_SHOWN` of `items` as a list, saying how many more there are. */
+function firstFew(items, draw) {
+  const more = items.length - MOST_SHOWN;
+  return [h("ul", {}, items.slice(0, MOST_SHOWN).map(draw)), more > 0 && soft(`and ${more} more`)];
+}
+
+function resyncPanel({ summary, changes, upcoming, recent, waiting }) {
+  const changed = (entry) => {
+    const { before, after } = entry;
+    if (before == null) return h("li", {}, `New: ${titled(entry)}, ${rating(after)}/10`);
+    if (after == null) return h("li", {}, `Removed: ${titled(entry)}, was ${rating(before)}/10`);
+    return h("li", {}, `Re-rated: ${titled(entry)}, ${rating(before)} → ${rating(after)}`);
+  };
+  const moved = ({ title, before, after }) => {
+    if (!before) return h("li", {}, `Joined: ${title} at #${after[0]}, ${after[1]}`);
+    if (!after) return h("li", { class: "soft" }, `Left: ${title}, was #${before[0]}, ${before[1]}`);
+    const points = after[1] - before[1];
+    return h(
+      "li",
+      { class: points > 0 ? "up" : "down" },
+      `${points > 0 ? "▲ +" : "▼ −"}${Math.abs(points)} ${title}: ${before[1]} → ${after[1]} (#${before[0]} → #${after[0]})`,
+    );
+  };
+  const moves = (name, list) => [
+    h("h3", {}, name),
+    list.length > 0 ? firstFew(list, moved) : soft("No scores changed."),
+  ];
+  let lists;
+  if (upcoming) {
+    lists = [
+      moves("Upcoming", upcoming),
+      moves("Recent", recent),
+      soft("Films can also join or leave a list because the release lists changed since the last ranking."),
+    ];
+  } else if (!waiting) {
+    lists = soft("There was no finished ranking before this re-sync, so there's nothing to compare your lists against.");
+  } else {
+    lists = state.job
+      ? busy("Re-ranking to see how your lists moved…")
+      : soft("Your lists will be compared once they're ranked again.");
+  }
+  return h(
+    "section",
+    { class: "panel" },
+    h("h2", {}, "What changed in your last re-sync"),
+    h("p", {}, `${summary[0].toUpperCase()}${summary.slice(1)}.`),
+    firstFew(changes, changed),
+    lists,
+    h("div", { class: "row" }, button("Dismiss", () => change("resync/dismiss"), { class: "small" })),
+  );
+}
+
+// ---- Settings ------------------------------------------------------------------------------
+
+function settingsPage() {
+  const saved = state.settings;
+  const inputs = {};
+  const field = (name, label, hint, attrs) => {
+    inputs[name] = h("input", { id: name, name, value: String(saved[name]), ...attrs });
+    return h("div", { class: "field" }, h("label", { for: name }, label), inputs[name], hint && soft(hint));
+  };
+  const number = (name, label, hint, min, max) =>
+    field(name, label, hint, { type: "number", required: true, min, max });
+  const form = h(
+    "form",
+    {
+      class: "stack",
+      onsubmit: (event) => {
+        event.preventDefault();
+        const body = {};
+        for (const [name, input] of Object.entries(inputs)) {
+          body[name] = input.type === "number" ? Number(input.value) : input.value;
+        }
+        change("settings", { body });
+      },
+    },
+    h(
+      "section",
+      { class: "panel" },
+      h("h2", {}, "Letterboxd"),
+      field(
+        "letterboxd_username",
+        "Username or profile link",
+        "Every day, your latest Letterboxd ratings are added. It reads your public profile feed (only your most " +
+          "recent diary entries), so no password is needed. Import ratings.csv once for your full history.",
+        { type: "text", autocomplete: "off", autocapitalize: "none", spellcheck: "false" },
+      ),
+    ),
+    h(
+      "section",
+      { class: "panel" },
+      h("h2", {}, "Ranking"),
+      field(
+        "upcoming_region",
+        "Country",
+        "Two letters, such as US or GB. Upcoming shows only films in cinemas there (blank for every country), and " +
+          "Where to watch shows its services (blank for US).",
+        { type: "text", class: "code", maxlength: 2, autocomplete: "off" },
+      ),
+      number("upcoming_pages", "Pages of upcoming releases to rate", "20 movies each, 1 to 10.", 1, 10),
+      number("recent_pages", "Pages of recent releases to rate per 3 months", "0 to 10.", 0, 10),
+      number("recent_months", "Months back Recent reaches", "1 to 24.", 1, 24),
+      number(
+        "reference_pages",
+        "Pages of popular movies",
+        "Used to judge how rare each feature is, 0 to 20.",
+        0,
+        20,
+      ),
+    ),
+    h("div", { class: "row" }, h("button", { class: "main" }, "Save settings")),
+  );
+  return {
+    node: h(
+      "div",
+      { class: "stack" },
+      h("h1", {}, "Settings"),
+      form,
+      h(
+        "section",
+        { class: "panel" },
+        h("h2", {}, "Downloaded data"),
+        soft("Film details from TMDB are kept on the server so later rankings are quick. Your ratings aren't affected."),
+        h("div", { class: "row" }, button("Clear downloaded data", () => change("clear"))),
+      ),
+    ),
+    // Left alone while open, so what's typed isn't lost.
+    load() {},
+  };
+}
+
+// ---- Importing --------------------------------------------------------------------------------
+
+const file = document.getElementById("file");
+const chooseFile = () => file.click();
+
+async function importFile(chosen) {
+  if (!chosen) return;
+  const resync = Boolean(state?.ratings);
+  let region = "";
+  try {
+    region = new Intl.Locale(navigator.language).region ?? "";
+  } catch {
+    // An unusual language setting: the country just stays blank.
+  }
+  const worked = await change(`import?${query({ name: chosen.name, region })}`, { text: await chosen.text() });
+  if (worked) location.hash = resync ? "#ratings" : "#upcoming";
+}
+
+file.addEventListener("change", () => {
+  importFile(file.files[0]);
+  // So choosing the same file again counts as a change.
+  file.value = "";
+});
+const draggingFile = (event) => event.dataTransfer?.types.includes("Files");
+addEventListener("dragover", (event) => {
+  if (!draggingFile(event)) return;
+  event.preventDefault();
+  document.body.classList.add("dropping");
+});
+addEventListener("dragleave", (event) => {
+  if (!event.relatedTarget) document.body.classList.remove("dropping");
+});
+addEventListener("drop", (event) => {
+  if (!draggingFile(event)) return;
+  event.preventDefault();
+  document.body.classList.remove("dropping");
+  importFile(event.dataTransfer.files[0]);
+});
+
+// ---- The frame: state, notices and moving between pages -------------------------------------------
+
+const main = document.getElementById("main");
+const status = document.getElementById("status");
+const notice = document.getElementById("notice");
+let state = null;
+let page = null;
+let shownError = null;
+let timer;
+let noticedAt = 0;
+
+function notify(text, isError = false) {
+  noticedAt = Date.now();
+  notice.hidden = false;
+  notice.replaceChildren(
+    h("span", { class: isError && "error" }, text),
+    button("Close", () => (notice.hidden = true), { class: "small" }),
+  );
+}
+
+/** Runs `load` so that only its latest call may draw, as `load(isCurrent)`. */
+function latest(load) {
+  let calls = 0;
+  return async () => {
+    const mine = ++calls;
+    try {
+      await load(() => mine === calls);
+    } catch (error) {
+      if (mine === calls) notify(error.message, true);
+    }
+  };
+}
+
+/** `act` once typing pauses. */
+function later(act) {
+  let waiting;
+  return () => {
+    clearTimeout(waiting);
+    waiting = setTimeout(act, 250);
+  };
+}
+
+/** Loads the server's state, and the page again if what it shows has changed. */
+async function refresh() {
+  clearTimeout(timer);
+  try {
+    const before = state;
+    state = await api("state");
+    const working = state.job ? stageText(state.job.stage) : state.syncing ? "Syncing your Letterboxd ratings…" : "";
+    status.textContent = working;
+    status.classList.toggle("busy", Boolean(working));
+    if (state.error && state.error !== shownError) notify(state.error, true);
+    else if (state.ranking?.unmatched && !before?.ranking && before?.job) {
+      notify(
+        `${plural(state.ranking.unmatched, "rating")} couldn't be found on TMDB. You can fix them under My ratings.`,
+      );
+    }
+    shownError = state.error;
+    const changed =
+      before?.version !== state.version ||
+      JSON.stringify(before?.job) !== JSON.stringify(state.job) ||
+      before?.syncing !== state.syncing;
+    if (!before) show();
+    // An explained film only changes with the ratings and settings, not with each step.
+    else if (changed && (page.steps || before.version !== state.version)) page.load();
+  } catch (error) {
+    status.textContent = "";
+    status.classList.remove("busy");
+    if (!state) main.replaceChildren(h("p", { class: "error" }, error.message), button("Try again", refresh));
+    else notify(error.message, true);
+  }
+  timer = setTimeout(refresh, state?.job || state?.syncing ? 1500 : 60000);
+}
+
+const TABS = {
+  upcoming: "Upcoming",
+  recent: "Recent",
+  search: "Search any movie",
+  ratings: "My ratings",
+  settings: "Settings",
+};
+
+function show() {
+  if (!state) return;
+  const [name, id] = location.hash.slice(1).split("/");
+  const tab = name === "film" ? "search" : Object.hasOwn(TABS, name) ? name : "upcoming";
+  for (const anchor of document.querySelectorAll("nav a")) {
+    if (anchor.hash === `#${tab}`) anchor.setAttribute("aria-current", "page");
+    else anchor.removeAttribute("aria-current");
+  }
+  if (tab === "search") page = searchPage(name === "film" ? Number(id) : null);
+  else if (tab === "ratings") page = ratingsPage();
+  else if (tab === "settings") page = settingsPage();
+  else page = listPage(tab);
+  page.steps = tab !== "search" && tab !== "settings";
+  document.title = `${TABS[tab]} · Movie Match`;
+  main.replaceChildren(page.node);
+  page.load();
+}
+
+addEventListener("hashchange", () => {
+  if (location.hash === "#main") return;
+  // Old news, unless it's about what opened this page, such as an import.
+  if (Date.now() - noticedAt > 1000) notice.hidden = true;
+  show();
+  scrollTo(0, 0);
+  main.focus({ preventScroll: true });
+});
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) refresh();
+});
+refresh();

@@ -18,6 +18,7 @@ pub mod recommend;
 pub mod resync;
 pub mod scoring;
 pub mod shift;
+pub mod store;
 pub mod tfidf;
 pub mod tmdb;
 pub mod watch;
