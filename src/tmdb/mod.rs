@@ -2,7 +2,7 @@
 
 pub mod models;
 
-pub use models::{CreditedFilm, Movie, MovieDetails, Page, PersonCredits};
+pub use models::{CreditedFilm, Movie, MovieDetails, Page, PersonCredits, Videos, WatchProviders};
 
 use anyhow::{Context, Result};
 use serde::de::DeserializeOwned;
@@ -14,6 +14,8 @@ const BASE_URL: &str = "https://api.themoviedb.org/3";
 pub struct Region([u8; 2]);
 
 impl Region {
+    pub const US: Self = Self(*b"US");
+
     /// The region for a two-letter code in either case, ignoring surrounding
     /// whitespace; `None` for anything else.
     pub fn parse(code: &str) -> Option<Self> {
@@ -182,6 +184,16 @@ impl TmdbClient {
         self.get(&format!("/person/{id}/movie_credits"), &[]).await
     }
 
+    /// One movie's trailers and clips.
+    pub async fn movie_videos(&self, id: u64) -> Result<Videos> {
+        self.get(&format!("/movie/{id}/videos"), &[]).await
+    }
+
+    /// Where one movie can be watched, for every country.
+    pub async fn movie_watch_providers(&self, id: u64) -> Result<WatchProviders> {
+        self.get(&format!("/movie/{id}/watch/providers"), &[]).await
+    }
+
     /// GETs `path` and decodes the JSON body.
     ///
     /// The API key is sent as a query parameter and reqwest errors embed the request
@@ -196,8 +208,19 @@ impl TmdbClient {
             .send()
             .await
             .and_then(|r| r.error_for_status())
-            .map_err(reqwest::Error::without_url)
-            .with_context(|| format!("TMDB request to {path} failed"))?;
+            .map_err(|err| {
+                // Only a Movie Match server refuses requests this way: one older than
+                // the app doesn't know its newer requests.
+                let outdated =
+                    self.api_key.is_none() && err.status() == Some(reqwest::StatusCode::FORBIDDEN);
+                let err = anyhow::Error::new(err.without_url())
+                    .context(format!("TMDB request to {path} failed"));
+                if outdated {
+                    err.context("the Movie Match server refused this; it probably needs updating")
+                } else {
+                    err
+                }
+            })?;
         response
             .json()
             .await

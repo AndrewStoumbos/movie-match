@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// One page of results from a paginated TMDB endpoint.
@@ -157,4 +159,58 @@ impl CreditedFilm {
     pub fn votes(&self) -> u32 {
         self.vote_count.unwrap_or(0)
     }
+}
+
+/// A movie's trailers and clips, from `/movie/{id}/videos`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Videos {
+    #[serde(default)]
+    pub results: Vec<Video>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Video {
+    /// The video's id on `site`.
+    pub key: String,
+    #[serde(default)]
+    pub name: String,
+    /// Such as `YouTube` or `Vimeo`.
+    #[serde(default)]
+    pub site: String,
+    /// Such as `Trailer`, `Teaser` or `Featurette`.
+    #[serde(default, rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub official: bool,
+    /// When it went up, as an ISO 8601 time.
+    #[serde(default)]
+    pub published_at: String,
+}
+
+/// Where a movie can be watched, by country code, from `/movie/{id}/watch/providers`.
+/// The data is JustWatch's and must be credited to them where shown.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct WatchProviders {
+    #[serde(default)]
+    pub results: BTreeMap<String, CountryProviders>,
+}
+
+/// One country's services, by how they offer the movie.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct CountryProviders {
+    /// Included in a subscription.
+    pub flatrate: Vec<Provider>,
+    pub free: Vec<Provider>,
+    pub ads: Vec<Provider>,
+    pub rent: Vec<Provider>,
+    pub buy: Vec<Provider>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct Provider {
+    pub provider_name: String,
+    /// TMDB's order for listing services in this country, lowest first.
+    #[serde(default)]
+    pub display_priority: u32,
 }

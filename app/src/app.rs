@@ -18,10 +18,11 @@ use movie_match::recommend::{self, MovieExplanation, Options, Ranking, Stage};
 use movie_match::resync::{self, Moved, RatingChange};
 use movie_match::scoring::{AudienceView, Basis, Breakdown, Ranked, TrackRecordNudge};
 use movie_match::tmdb::{Movie, MovieDetails, Region, TmdbClient};
+use movie_match::watch::{self, WatchInfo};
 use tokio::runtime::Runtime;
 
 use crate::jobs::Job;
-use crate::store::{SavedRatings, Settings, Store};
+use crate::store::{system_region, SavedRatings, Settings, Store};
 
 const POSTER_SIZE: egui::Vec2 = egui::vec2(72.0, 108.0);
 const API_KEY_URL: &str = "https://www.themoviedb.org/settings/api";
@@ -108,6 +109,13 @@ enum Notice {
     Error(String),
 }
 
+/// One film's trailer and where to watch it, shown under the film.
+enum Watch {
+    Loading(Job<WatchInfo>),
+    Ready(WatchInfo),
+    Failed(String),
+}
+
 /// Something a screen asked for, carried out after drawing so screens can stay
 /// simple borrows of the app state.
 enum Action {
@@ -118,6 +126,8 @@ enum Action {
     Search(String),
     /// Explain the score of one TMDB movie, by id.
     Explain(u64),
+    /// Show one film's trailer and where to watch it, or hide them again.
+    ToggleWatch(u64),
     /// Mark a film not interested, or undo that.
     SetInterest {
         id: u64,
@@ -163,6 +173,8 @@ pub struct MovieMatchApp {
     ranking_job: Option<Job<Ranking>>,
     /// The step the current ranking job is on, set from its background thread.
     ranking_stage: Arc<Mutex<Option<Stage>>>,
+    /// The films whose trailer and services are showing, by TMDB id.
+    watch: HashMap<u64, Watch>,
     /// TMDB ids of the films marked not interested, left out of Upcoming and Recent.
     not_interested: BTreeSet<u64>,
     upcoming_view: ListView,
@@ -227,6 +239,7 @@ impl MovieMatchApp {
             ranking: None,
             ranking_job: None,
             ranking_stage: Arc::default(),
+            watch: HashMap::new(),
             not_interested,
             upcoming_view: ListView::default(),
             recent_view: ListView::default(),
@@ -284,6 +297,14 @@ impl MovieMatchApp {
     /// Whether the app can look movies up: through a server, or with a key.
     fn has_tmdb(&self) -> bool {
         self.server_url().is_some() || self.api_key().is_some()
+    }
+
+    /// The country to show streaming services for: the one in Settings, or else this
+    /// computer's.
+    fn watch_region(&self) -> Region {
+        Region::parse(&self.settings.upcoming_region)
+            .or_else(system_region)
+            .unwrap_or(Region::US)
     }
 
     fn options(&self) -> Options {
@@ -380,6 +401,15 @@ impl MovieMatchApp {
     }
 
     fn poll_jobs(&mut self, ctx: &egui::Context) {
+        for watch in self.watch.values_mut() {
+            let done = match watch {
+                Watch::Loading(job) => job.poll(),
+                _ => None,
+            };
+            if let Some(result) = done {
+                *watch = result.map_or_else(Watch::Failed, Watch::Ready);
+            }
+        }
         if let Some(result) = self.feed_job.as_ref().and_then(|(job, _)| job.poll()) {
             let (_, quiet) = self.feed_job.take().unzip();
             self.finish_feed_sync(ctx, result, quiet.unwrap_or(false));
@@ -473,6 +503,23 @@ impl MovieMatchApp {
             }
         }
         self.ranking = Some(ranking);
+    }
+
+    /// Shows a film's trailer and services, fetching them first, or hides them.
+    /// Showing them again after a failure retries.
+    fn toggle_watch(&mut self, ctx: &egui::Context, id: u64) {
+        if self.watch.remove(&id).is_some() {
+            return;
+        }
+        let Some(fetcher) = self.fetcher(false) else {
+            return;
+        };
+        let job = Job::spawn(
+            &self.runtime,
+            ctx,
+            async move { fetcher.watch_info(id).await },
+        );
+        self.watch.insert(id, Watch::Loading(job));
     }
 
     /// Marks a film not interested, so Upcoming and Recent leave it out, or with
@@ -746,6 +793,7 @@ impl MovieMatchApp {
             Action::Rank { refresh } => self.start_ranking(ctx, refresh),
             Action::Search(query) => self.start_search(ctx, query),
             Action::Explain(id) => self.start_explain(ctx, id),
+            Action::ToggleWatch(id) => self.toggle_watch(ctx, id),
             Action::SetInterest {
                 id,
                 title,
@@ -924,6 +972,7 @@ impl MovieMatchApp {
         let idle = self.ranking_job.is_none();
         let months = self.settings.recent_months;
         let kind = if recent { "recent" } else { "upcoming" };
+        let region = self.watch_region();
 
         ui.heading(if recent {
             format!("Recent releases (the last {months} months), ranked for you")
@@ -1016,7 +1065,11 @@ impl MovieMatchApp {
             .auto_shrink(false)
             .show(ui, |ui| {
                 for (place, ranked) in &shown {
-                    match movie_card(ui, *place, ranked, hiding) {
+                    let watch = self.watch.get(&ranked.movie.id);
+                    match movie_card(ui, *place, ranked, hiding, watch, region) {
+                        Some(CardClick::Watch) => {
+                            action = Some(Action::ToggleWatch(ranked.movie.id));
+                        }
                         Some(CardClick::Explain) => {
                             action = Some(Action::Explain(ranked.movie.id));
                         }
@@ -1068,6 +1121,7 @@ impl MovieMatchApp {
 
         let explained_id = self.explained.as_ref().map(|e| e.movie.id);
         let explaining = self.explain_job.is_some();
+        let region = self.watch_region();
         // Your ratings by TMDB id, to mark the results you've seen.
         let yours: HashMap<u64, f32> = self
             .ratings
@@ -1121,7 +1175,12 @@ impl MovieMatchApp {
                     egui::ScrollArea::vertical()
                         .id_salt("explanation")
                         .auto_shrink(false)
-                        .show(ui, |ui| explanation_view(ui, explained));
+                        .show(ui, |ui| {
+                            let id = explained.movie.id;
+                            if explanation_view(ui, explained, self.watch.get(&id), region) {
+                                action = Some(Action::ToggleWatch(id));
+                            }
+                        });
                 }
             });
         });
@@ -1691,17 +1750,22 @@ fn month_text(month: &str) -> String {
 enum CardClick {
     /// "Why this score?"
     Explain,
+    /// "Trailer & where to watch"
+    Watch,
     /// "Not interested", or "Bring back" on a hidden film.
     Interest,
 }
 
 /// One ranked movie, with its place in the whole ranking. `listed` is `false` for a
-/// film marked not interested, whose button brings it back instead.
+/// film marked not interested, whose button brings it back instead. `watch` is its
+/// trailer and services in `region`, when showing.
 fn movie_card(
     ui: &mut egui::Ui,
     position: usize,
     ranked: &Ranked,
     listed: bool,
+    watch: Option<&Watch>,
+    region: Region,
 ) -> Option<CardClick> {
     let mut clicked = None;
     egui::Frame::group(ui.style())
@@ -1769,6 +1833,9 @@ fn movie_card(
                         if ui.small_button("Why this score?").clicked() {
                             clicked = Some(CardClick::Explain);
                         }
+                        if ui.small_button(WATCH_BUTTON).clicked() {
+                            clicked = Some(CardClick::Watch);
+                        }
                         let interest = if listed {
                             "Not interested"
                         } else {
@@ -1778,6 +1845,9 @@ fn movie_card(
                             clicked = Some(CardClick::Interest);
                         }
                     });
+                    if let Some(watch) = watch {
+                        watch_view(ui, &ranked.movie, watch, region);
+                    }
                 });
             });
         });
@@ -1785,7 +1855,67 @@ fn movie_card(
     clicked
 }
 
-fn explanation_view(ui: &mut egui::Ui, explained: &MovieExplanation) {
+const WATCH_BUTTON: &str = "Trailer & where to watch";
+
+/// A film's trailer, and the services that have it in `region`.
+fn watch_view(ui: &mut egui::Ui, movie: &MovieDetails, watch: &Watch, region: Region) {
+    let info = match watch {
+        Watch::Loading(_) => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Looking up the trailer and services…");
+            });
+            return;
+        }
+        Watch::Failed(err) => {
+            ui.colored_label(Color32::from_rgb(230, 120, 100), err);
+            return;
+        }
+        Watch::Ready(info) => info,
+    };
+    ui.horizontal_wrapped(|ui| match &info.trailer {
+        Some(trailer) => {
+            ui.label(RichText::new("Trailer:").strong());
+            ui.hyperlink_to(&trailer.name, &trailer.url);
+        }
+        None => {
+            ui.label("No trailer on TMDB yet.");
+            if let Some(url) = watch::trailer_search_url(&movie.title, &movie.release_date) {
+                ui.hyperlink_to("Search YouTube", url);
+            }
+        }
+    });
+    let services = info.services(region);
+    if services.is_empty() {
+        ui.label(format!(
+            "No streaming, rental or purchase listed in {region} yet."
+        ));
+        return;
+    }
+    for (how, names) in services {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("{how}:")).strong());
+            ui.label(names.join(", "));
+        });
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(format!("Services in {region}, from")).weak());
+        // TMDB's terms require crediting JustWatch for this data.
+        ui.hyperlink_to("JustWatch", "https://www.justwatch.com");
+        ui.label(RichText::new("·").weak());
+        ui.hyperlink_to("Links on TMDB", watch::watch_page_url(movie.id, region));
+    });
+}
+
+/// One movie's score in full, with its trailer and services when `watch` is showing.
+/// Returns `true` when the button for those was clicked.
+fn explanation_view(
+    ui: &mut egui::Ui,
+    explained: &MovieExplanation,
+    watch: Option<&Watch>,
+    region: Region,
+) -> bool {
+    let mut clicked = false;
     let (movie, explanation) = (&explained.movie, &explained.explanation);
     ui.horizontal_top(|ui| {
         poster(ui, movie);
@@ -1816,6 +1946,10 @@ fn explanation_view(ui: &mut egui::Ui, explained: &MovieExplanation) {
                 if !overview.is_empty() {
                     ui.label(RichText::new(overview).weak());
                 }
+            }
+            clicked = ui.small_button(WATCH_BUTTON).clicked();
+            if let Some(watch) = watch {
+                watch_view(ui, movie, watch, region);
             }
         });
     });
@@ -1867,6 +2001,7 @@ fn explanation_view(ui: &mut egui::Ui, explained: &MovieExplanation) {
             ui.add_space(4.0);
         }
     });
+    clicked
 }
 
 /// The score's parts: the released formula (audience + the user's shift), the

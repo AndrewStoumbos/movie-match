@@ -9,6 +9,7 @@ use futures::stream::{self, StreamExt, TryStreamExt};
 
 use crate::cache::DiskCache;
 use crate::tmdb::{self, CreditedFilm, MovieDetails, TmdbClient};
+use crate::watch::WatchInfo;
 
 /// How many TMDB requests to run at once. Well under TMDB's rate limit.
 pub const CONCURRENT_REQUESTS: usize = 8;
@@ -19,6 +20,10 @@ pub const DETAILS_MAX_AGE: Duration = Duration::from_secs(3 * 24 * 60 * 60);
 
 /// How long a person's cached filmography is reused. Only new releases change it.
 pub const FILMOGRAPHY_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+/// How long a movie's trailer and watch providers are reused. Services add and drop
+/// films, and new trailers come out, so only a day.
+pub const WATCH_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// How many failed filmography requests [`Fetcher::filmographies_or_skip`] allows
 /// before it stops asking TMDB.
@@ -128,6 +133,24 @@ impl Fetcher {
         Ok(movie)
     }
 
+    /// One movie's trailer and where to watch it.
+    pub async fn watch_info(&self, id: u64) -> Result<WatchInfo> {
+        let key = watch_cache_key(id);
+        if let Some(info) = self.cache().and_then(|c| c.get(&key, WATCH_MAX_AGE)) {
+            return Ok(info);
+        }
+        let (videos, providers) = futures::try_join!(
+            self.client.movie_videos(id),
+            self.client.movie_watch_providers(id)
+        )
+        .with_context(|| format!("fetching the trailer and services for TMDB movie {id}"))?;
+        let info = WatchInfo::new(videos, providers);
+        if let Some(cache) = self.cache() {
+            cache.put_or_warn(&key, &info);
+        }
+        Ok(info)
+    }
+
     /// Each person's films (see [`tmdb::PersonCredits::films`]), in the same order,
     /// with `None` for people TMDB answers 404 for. Only the trimmed list is cached.
     /// Any other error fails the call.
@@ -226,6 +249,11 @@ impl Fetcher {
 /// The cache key for one person's trimmed filmography.
 pub fn filmography_cache_key(person: u64) -> String {
     format!("filmography-v1/{person}")
+}
+
+/// The cache key for one movie's trailer and watch providers.
+pub fn watch_cache_key(id: u64) -> String {
+    format!("watch-v1/{id}")
 }
 
 /// The cache key for one movie's details.
