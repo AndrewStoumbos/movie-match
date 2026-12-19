@@ -9,10 +9,11 @@ use clap::Parser;
 use movie_match::cache::DiskCache;
 use movie_match::config::Config;
 use movie_match::letterboxd::LetterboxdClient;
-use movie_match::store::Store;
 use movie_match::tmdb::TmdbClient;
-use movie_match_server::web::Web;
-use movie_match_server::{app, Server, TMDB_URL};
+use movie_match_server::accounts::Accounts;
+use movie_match_server::site::Site;
+use movie_match_server::web::Services;
+use movie_match_server::{app, Names, Server, TMDB_URL};
 
 /// Serve the Movie Match website, and answer the desktop app's TMDB requests with this
 /// server's API key.
@@ -27,7 +28,7 @@ struct Cli {
     #[arg(long, default_value = "data/server-cache")]
     cache_dir: PathBuf,
 
-    /// Where the website keeps the user's ratings and settings. Back this up.
+    /// Where the website keeps its accounts, and their ratings and settings. Back this up.
     #[arg(long, default_value = "data/web")]
     data_dir: PathBuf,
 
@@ -38,6 +39,21 @@ struct Cli {
     #[arg(long = "allowed-host", value_name = "NAME")]
     allowed_hosts: Vec<String>,
 
+    /// The website's name on the internet, such as movies.example.com, when it's behind a
+    /// proxy or tunnel that handles HTTPS and adds X-Forwarded-For. The desktop app's TMDB
+    /// requests are then answered only on the home network.
+    #[arg(long, value_name = "NAME")]
+    public_host: Option<String>,
+
+    /// The most accounts the website takes on.
+    #[arg(long, default_value_t = 100)]
+    max_accounts: usize,
+
+    /// Print a link that sets a new password for this account, then stop. For an owner who
+    /// can't sign in. Stop the server first.
+    #[arg(long, value_name = "USERNAME")]
+    reset_password: Option<String>,
+
     /// Don't cache TMDB answers.
     #[arg(long)]
     no_cache: bool,
@@ -46,6 +62,11 @@ struct Cli {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    if let Some(name) = &cli.reset_password {
+        let code = Accounts::open(&cli.data_dir)?.start_reset_for(name)?;
+        println!("Start the server, then open this page on it within a day: /#reset/{code}");
+        return Ok(());
+    }
     let config = Config::from_env()?;
     let cache = (!cli.no_cache).then(|| DiskCache::new(&cli.cache_dir));
     if let Err(err) = std::fs::create_dir_all(&cli.data_dir) {
@@ -56,12 +77,12 @@ async fn main() -> Result<()> {
             cli.data_dir.display()
         );
     }
-    let site = Web::new(
+    let services = Services::new(
         TmdbClient::new(config.tmdb_api_key.clone()),
         LetterboxdClient::default(),
-        Store::new(&cli.data_dir),
         (!cli.no_cache).then(|| cli.cache_dir.join("web")),
     );
+    let site = Site::new(services, cli.data_dir, cli.max_accounts)?;
     tokio::spawn(Arc::clone(&site).keep_fresh());
     let server = Server::new(config.tmdb_api_key, TMDB_URL.to_string(), cache)?;
     let listener = tokio::net::TcpListener::bind(cli.listen)
@@ -69,8 +90,9 @@ async fn main() -> Result<()> {
         .with_context(|| format!("could not listen on {}", cli.listen))?;
     if !cli.listen.ip().is_loopback() {
         eprintln!(
-            "warning: listening beyond this computer. Anyone who can reach {} can use the \
-             website and this server's TMDB key: there's no login or rate limiting yet.",
+            "warning: listening beyond this computer. Anyone who can reach {} directly can use \
+             this server's TMDB key, so never open that port to the internet: put a proxy or \
+             tunnel in front, and start with --public-host.",
             cli.listen
         );
     }
@@ -79,7 +101,11 @@ async fn main() -> Result<()> {
          in the app)",
         cli.listen
     );
-    axum::serve(listener, app(Arc::new(server), site, cli.allowed_hosts))
-        .await
-        .context("server stopped")
+    let names = Names {
+        allowed: cli.allowed_hosts,
+        public: cli.public_host,
+    };
+    let app = app(Arc::new(server), site, names);
+    let app = app.into_make_service_with_connect_info::<SocketAddr>();
+    axum::serve(listener, app).await.context("server stopped")
 }
