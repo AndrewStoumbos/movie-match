@@ -41,14 +41,16 @@ TMDB matches along. To reach it from other devices, see
   open the site can make one, up to `--max-accounts` (100).
 - The **first account is the owner's**, so it needs a setup code from the server's log (in
   Docker, `docker compose logs`). It can delete other accounts and make links for
-  people who forgot their password, under Settings. If the website was used before it had
+  people who can't sign in, under Settings. If the website was used before it had
   accounts, the first one gets those ratings.
+- With [sign-in codes](#sign-in-codes) set up, signing in on a new browser also takes a
+  code sent by email.
 - Accounts, ratings and settings are in `data/web/` (`--data-dir`). **Back up that
   folder**; everything else is downloaded again when needed. Passwords are stored only as
   Argon2 hashes.
-- Forgot the owner's password? Stop the server, run it once with
-  `--reset-password <username>` and the same `--data-dir`, and open the link it prints
-  after starting it again.
+- The owner can't sign in? Stop the server, run it once with `--reset-password <username>`
+  and the same `--data-dir`, and open the link it prints after starting it again. It sets
+  a new password and forgets the account's email address.
 
 ## Desktop app
 
@@ -133,7 +135,7 @@ a mounted one.
 **On the internet,** put it behind a tunnel or reverse proxy that handles HTTPS, such as
 Cloudflare Tunnel or Caddy:
 
-1. Make the owner's account.
+1. Set up [sign-in codes](#sign-in-codes) and make the owner's account.
 2. Start the server with `--public-host movies.example.com`, the name people will open, and
    point the proxy at it. The proxy **must pass on the `Host` header and add the visitor's
    address to `X-Forwarded-For`**. Those two do it by themselves; nginx needs telling:
@@ -154,6 +156,32 @@ With `--public-host` the desktop app's requests are answered only at home, sign-
 are sent only over HTTPS, and wrong passwords and new accounts are limited per visitor.
 Signing in to one account from the internet also stops for up to an hour after 50 wrong
 passwords, but not at home or where you're already signed in.
+
+### Sign-in codes
+
+Add a mail server to `.env` and restart the server, and everyone needs a code sent by email
+as well as their password:
+
+```bash
+SMTP_HOST=smtp.gmail.com
+SMTP_USERNAME=you@gmail.com
+SMTP_PASSWORD=your_app_password
+```
+
+Any mail server that takes TLS on port 465 works. For Gmail, turn on 2-Step Verification
+and make an [app password](https://myaccount.google.com/apppasswords); your own password
+won't work. Set `EMAIL_FROM` too if the username isn't an email address.
+
+- Signing up confirms an email address. Accounts from before are asked for one the next
+  time they sign in.
+- Codes have 8 digits, work once, within 10 minutes and only in the browser that asked, and
+  stop after 5 wrong tries. A sign-in lasts 60 days.
+- "Forgot your password?" sends a code for choosing a new one, so whoever can read
+  someone's email can get into their account.
+- Accounts that have an email address always need a code: without a working mail server,
+  nobody signs in to them on a new browser. If it can't be fixed, take the `SMTP_` lines
+  out of `.env` and use `--reset-password` ([above](#website)).
+- Addresses are kept in `accounts.json`. The owner's Settings don't show them.
 
 **Updating it:** the website is part of the server, so it needs an update for anything
 new. The desktop app does its own scoring, so for the app the server only needs one when the app starts making a new kind of TMDB request: until
@@ -283,6 +311,8 @@ ranking against each other.
 │   ├── src/web.rs              # one person's library: state, ranking and JSON API
 │   ├── src/site.rs             # the website: pages, signing in, whose library to use
 │   ├── src/accounts.rs         # accounts, passwords and sessions (accounts.json)
+│   ├── src/codes.rs            # codes sent by email, and what each is for
+│   ├── src/mail.rs             # sending email (SMTP)
 │   ├── src/main.rs             # command line: --listen, --data-dir, --public-host, …
 │   ├── web/                    # the pages: plain HTML, CSS and JavaScript
 │   └── tests/                  # both, against local TMDB and Letterboxd stand-ins
