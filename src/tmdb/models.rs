@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// One page of results from a paginated TMDB endpoint.
 #[derive(Debug, Deserialize)]
@@ -170,9 +170,11 @@ pub struct Videos {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Video {
-    /// The video's id on `site`.
+    /// The video's id on `site`. Empty when TMDB has none, so one bad entry doesn't
+    /// lose the rest.
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub key: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub name: String,
     /// Such as `YouTube` or `Vimeo`.
     #[serde(default)]
@@ -185,6 +187,10 @@ pub struct Video {
     /// When it went up, as an ISO 8601 time.
     #[serde(default)]
     pub published_at: String,
+}
+
+fn null_as_empty<'de, D: Deserializer<'de>>(value: D) -> Result<String, D::Error> {
+    Ok(Option::deserialize(value)?.unwrap_or_default())
 }
 
 /// Where a movie can be watched, by country code, from `/movie/{id}/watch/providers`.

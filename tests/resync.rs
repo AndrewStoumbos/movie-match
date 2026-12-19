@@ -190,3 +190,34 @@ fn same_titled_films_from_one_year_pair_up_in_order_and_keep_their_ids() {
         }]
     );
 }
+
+#[test]
+fn same_titled_films_listed_in_another_order_keep_their_own_ids() {
+    let old = vec![
+        entry("Brothers", 2009, 7.0, Some(7445)),
+        entry("Brothers", 2009, 5.0, Some(999001)),
+    ];
+    let ids =
+        |merged: &[RatedMovie]| -> Vec<Option<u64>> { merged.iter().map(|m| m.tmdb_id).collect() };
+
+    let swapped = vec![
+        entry("Brothers", 2009, 5.0, None),
+        entry("Brothers", 2009, 7.0, None),
+    ];
+    let (merged, changes) = merge(&old, swapped);
+    assert_eq!(ids(&merged), [Some(999001), Some(7445)]);
+    assert!(changes.is_empty(), "{changes:?}");
+
+    // The second is re-rated and now listed first: the unchanged one keeps its row.
+    let rerated = vec![
+        entry("Brothers", 2009, 9.0, None),
+        entry("Brothers", 2009, 7.0, None),
+    ];
+    let (merged, changes) = merge(&old, rerated);
+    assert_eq!(ids(&merged), [Some(999001), Some(7445)]);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(
+        (changes[0].before, changes[0].after),
+        (Some(5.0), Some(9.0))
+    );
+}

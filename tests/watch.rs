@@ -7,7 +7,7 @@ use common::tmdb::{http, local_client, serve_with};
 use movie_match::cache::DiskCache;
 use movie_match::fetch::Fetcher;
 use movie_match::tmdb::models::{Video, Videos, WatchProviders};
-use movie_match::tmdb::{Region, TmdbClient};
+use movie_match::tmdb::{Region, TmdbClient, SERVER_REFUSAL};
 use movie_match::watch::{trailer_search_url, watch_page_url, WatchInfo};
 
 const VIDEOS: &str = include_str!("fixtures/movie_videos.json");
@@ -164,20 +164,40 @@ async fn watch_info_is_fetched_once_then_cached() {
 
 #[tokio::test]
 async fn an_outdated_server_is_named_as_the_problem() {
-    let refuse = |_: &str| {
-        "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
-    };
-    let via_server = TmdbClient::via_server_using(http(), &serve_with(refuse));
-    let err = Fetcher::new(via_server, None)
-        .watch_info(550)
-        .await
-        .expect_err("refused");
-    assert!(format!("{err:#}").contains("needs updating"), "{err:#}");
+    // What servers already running answer: changing the text would break telling them
+    // apart from TMDB.
+    assert_eq!(SERVER_REFUSAL, "not a request Movie Match makes");
+    for (body, outdated) in [
+        (SERVER_REFUSAL, true),
+        // TMDB's own refusal, passed through by the server, is another problem.
+        (r#"{"status_code":45,"status_message":"Suspended"}"#, false),
+    ] {
+        let base = serve_with(move |_| {
+            format!(
+                "HTTP/1.1 403 Forbidden\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        });
+        let client = TmdbClient::via_server_using(http(), &base);
+        let err = Fetcher::new(client, None)
+            .watch_info(550)
+            .await
+            .expect_err("refused");
+        let text = format!("{err:#}");
+        assert_eq!(text.contains("needs updating"), outdated, "{text}");
+        assert!(text.contains("403"), "{text}");
+    }
+}
 
-    // TMDB itself refusing a key is another problem.
-    let err = Fetcher::new(local_client(serve_with(refuse)), None)
-        .watch_info(550)
-        .await
-        .expect_err("refused");
-    assert!(!format!("{err:#}").contains("updating"), "{err:#}");
+#[test]
+fn a_video_without_a_key_doesnt_lose_the_others() {
+    let videos = r#"{"results":[
+        {"name":"No key","site":"YouTube","type":"Trailer"},
+        {"key":null,"name":null,"site":"YouTube","type":"Trailer"},
+        {"key":"good","name":"Good","site":"YouTube","type":"Trailer"}]}"#;
+    let videos: Videos = serde_json::from_str(videos).expect("videos");
+    assert_eq!(
+        picked(videos.results).as_deref(),
+        Some("https://www.youtube.com/watch?v=good")
+    );
 }

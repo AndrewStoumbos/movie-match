@@ -88,13 +88,21 @@ const LIST_SORTS: [(ListSort, &str); 4] = [
     (ListSort::Title, "Title"),
 ];
 
-const RATING_GROUPS: [(RatingGroup, &str); 5] = [
-    (RatingGroup::All, "All ratings"),
-    (RatingGroup::Liked, "Liked (7+)"),
-    (RatingGroup::Between, "In between"),
-    (RatingGroup::Disliked, "Disliked (4 or less)"),
-    (RatingGroup::Unmatched, "Not matched"),
-];
+fn rating_groups() -> [(RatingGroup, String); 5] {
+    [
+        (RatingGroup::All, "All ratings".into()),
+        (
+            RatingGroup::Liked,
+            format!("Liked ({}+)", rating_text(LIKED_FROM)),
+        ),
+        (RatingGroup::Between, "In between".into()),
+        (
+            RatingGroup::Disliked,
+            format!("Disliked ({} or less)", rating_text(DISLIKED_UP_TO)),
+        ),
+        (RatingGroup::Unmatched, "Not matched".into()),
+    ]
+}
 
 const RATING_SORTS: [(RatingSort, &str); 5] = [
     (RatingSort::Listed, "File order"),
@@ -353,6 +361,9 @@ impl MovieMatchApp {
         let Some(fetcher) = self.fetcher(refresh) else {
             return;
         };
+        // What failed may work by now, e.g. with the server updated.
+        self.watch
+            .retain(|_, watch| !matches!(watch, Watch::Failed(_)));
         let options = self.options();
         // A fresh cell per job: a replaced job keeps running until it finishes, and
         // must not write its stages over this one's.
@@ -1202,9 +1213,12 @@ impl MovieMatchApp {
 
         ui.heading("My ratings");
         ui.label(format!(
-            "{} ratings from {}: {liked} liked (7+), {neutral} in between, {disliked} disliked (4 or less).",
+            "{} ratings from {}: {liked} liked ({}+), {neutral} in between, {disliked} disliked \
+             ({} or less).",
             movies.len(),
-            ratings.source
+            ratings.source,
+            rating_text(LIKED_FROM),
+            rating_text(DISLIKED_UP_TO)
         ));
         ui.add_space(4.0);
         ui.horizontal(|ui| {
@@ -1245,7 +1259,7 @@ impl MovieMatchApp {
         );
         ui.add_space(6.0);
         if let Some(resync) = &self.resync {
-            if resync_view(ui, resync, self.ranking_job.is_some()) {
+            if resync_view(ui, resync, &self.not_interested, self.ranking_job.is_some()) {
                 action = Some(Action::DismissResync);
             }
         }
@@ -1268,13 +1282,16 @@ impl MovieMatchApp {
                     .hint_text("Filter by title")
                     .desired_width(220.0),
             );
-            choice(ui, "rating_group", &mut view.group, &RATING_GROUPS);
+            choice(ui, "rating_group", &mut view.group, &rating_groups());
             ui.label("Sort by");
             choice(ui, "rating_sort", &mut view.sort, &RATING_SORTS);
         });
-        let rows = filter::filter_ratings(movies, &view.title, view.group, view.sort, |id| {
-            matched.get(&id).map(|m| m.release_date.as_str())
-        });
+        // A row being edited stays, or the edit would be left open out of sight.
+        let edited = editing.as_ref().map(|(row, _)| *row);
+        let rows =
+            filter::filter_ratings(movies, &view.title, view.group, view.sort, edited, |id| {
+                matched.get(&id).map(|m| m.release_date.as_str())
+            });
         if rows.len() < movies.len() {
             ui.label(RichText::new(format!("{} of {} shown", rows.len(), movies.len())).weak());
         }
@@ -1397,15 +1414,18 @@ impl MovieMatchApp {
                         "Optional. With a server, Movie Match needs no TMDB API key: the \
                          server looks movies up with its own.",
                     );
-                    ui.horizontal(|ui| {
-                        settings_changed |= ui
-                            .add(
-                                egui::TextEdit::singleline(&mut self.settings.server_url)
-                                    .hint_text("http://127.0.0.1:8765")
-                                    .desired_width(320.0),
-                            )
-                            .changed();
-                    });
+                    let typed = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.settings.server_url)
+                                .hint_text("http://127.0.0.1:8765")
+                                .desired_width(320.0),
+                        )
+                        .changed();
+                    if typed {
+                        // Those came from, or failed on, the old server.
+                        self.watch.clear();
+                        settings_changed = true;
+                    }
                     let typed = !self.settings.server_url.trim().is_empty();
                     if typed && self.server_url().is_none() {
                         ui.colored_label(
@@ -1484,6 +1504,7 @@ impl MovieMatchApp {
                         {
                             self.settings.api_key = self.key_input.trim().to_string();
                             self.key_input.clear();
+                            self.watch.clear();
                             settings_changed = true;
                             self.notice = Some(Notice::Info("API key saved.".into()));
                             if self.ratings.is_some() && self.ranking.is_none() {
@@ -1492,6 +1513,7 @@ impl MovieMatchApp {
                         }
                         if saved && ui.button("Remove saved key").clicked() {
                             self.settings.api_key.clear();
+                            self.watch.clear();
                             settings_changed = true;
                         }
                     });
@@ -1635,16 +1657,21 @@ fn section(ui: &mut egui::Ui, title: &str, add_contents: impl FnOnce(&mut egui::
 }
 
 /// A dropdown picking one of `options`, each a value and its label.
-fn choice<T: Copy + PartialEq>(ui: &mut egui::Ui, id: &str, value: &mut T, options: &[(T, &str)]) {
+fn choice<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    id: &str,
+    value: &mut T,
+    options: &[(T, impl AsRef<str>)],
+) {
     let label = options
         .iter()
         .find(|(option, _)| option == value)
-        .map_or("", |(_, label)| label);
+        .map_or("", |(_, label)| label.as_ref());
     egui::ComboBox::new(id, "")
         .selected_text(label)
         .show_ui(ui, |ui| {
             for (option, label) in options {
-                ui.selectable_value(value, *option, *label);
+                ui.selectable_value(value, *option, label.as_ref());
             }
         });
 }
@@ -2276,8 +2303,14 @@ fn change_summary(changes: &[RatingChange]) -> String {
     parts.join(", ")
 }
 
-/// The last re-sync's changes. Returns `true` when Dismiss was clicked.
-fn resync_view(ui: &mut egui::Ui, resync: &Resync, ranking: bool) -> bool {
+/// The last re-sync's changes, without films in `not_interested` (some may have been
+/// marked since the lists were compared). Returns `true` when Dismiss was clicked.
+fn resync_view(
+    ui: &mut egui::Ui,
+    resync: &Resync,
+    not_interested: &BTreeSet<u64>,
+    ranking: bool,
+) -> bool {
     let mut dismiss = false;
     section(ui, "What changed in your last re-sync", |ui| {
         ui.label(format!("{}.", change_summary(&resync.ratings)));
@@ -2308,8 +2341,8 @@ fn resync_view(ui: &mut egui::Ui, resync: &Resync, ranking: bool) -> bool {
         ui.add_space(6.0);
         match (&resync.upcoming, &resync.recent) {
             (Some(upcoming), Some(recent)) => {
-                moved_list(ui, "Upcoming", upcoming);
-                moved_list(ui, "Recent", recent);
+                moved_list(ui, "Upcoming", upcoming, not_interested);
+                moved_list(ui, "Recent", recent, not_interested);
                 ui.label(
                     RichText::new(
                         "Films can also join or leave a list because the release lists \
@@ -2346,7 +2379,11 @@ fn resync_view(ui: &mut egui::Ui, resync: &Resync, ranking: bool) -> bool {
 }
 
 /// One list's moved films, biggest score change first.
-fn moved_list(ui: &mut egui::Ui, name: &str, moved: &[Moved]) {
+fn moved_list(ui: &mut egui::Ui, name: &str, moved: &[Moved], not_interested: &BTreeSet<u64>) {
+    let moved: Vec<&Moved> = moved
+        .iter()
+        .filter(|m| !not_interested.contains(&m.id))
+        .collect();
     ui.label(RichText::new(name).strong());
     if moved.is_empty() {
         ui.label(RichText::new("No scores changed.").weak());

@@ -158,17 +158,22 @@ pub enum RatingSort {
 
 /// The rows of `movies` in `group` whose title contains `title`, in `sort`'s order
 /// (ties in file order). Rows rather than movies, since a rating is edited by its row.
-/// `release_date` gives the `YYYY-MM-DD` date of a TMDB id where known: ratings
-/// themselves only hold the year.
+/// `keep` is a row listed whatever the filters, for one being edited. `release_date`
+/// gives the `YYYY-MM-DD` date of a TMDB id where known: ratings themselves only hold
+/// the year.
 pub fn filter_ratings<'a>(
     movies: &[RatedMovie],
     title: &str,
     group: RatingGroup,
     sort: RatingSort,
+    keep: Option<usize>,
     release_date: impl Fn(u64) -> Option<&'a str>,
 ) -> Vec<usize> {
     let mut rows: Vec<usize> = (0..movies.len())
-        .filter(|&row| group.holds(&movies[row]) && contains(&movies[row].label(), title))
+        .filter(|&row| {
+            let movie = &movies[row];
+            keep == Some(row) || (group.holds(movie) && contains(&movie.label(), title))
+        })
         .collect();
     let rating = |row: usize| movies[row].rating();
     match sort {
