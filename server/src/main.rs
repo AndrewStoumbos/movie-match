@@ -11,8 +11,8 @@ use movie_match::config::Config;
 use movie_match::letterboxd::LetterboxdClient;
 use movie_match::store::Store;
 use movie_match::tmdb::TmdbClient;
-use movie_match_server::web::{self, Web};
-use movie_match_server::{router, Server, TMDB_URL};
+use movie_match_server::web::Web;
+use movie_match_server::{app, Server, TMDB_URL};
 
 /// Serve the Movie Match website, and answer the desktop app's TMDB requests with this
 /// server's API key.
@@ -30,6 +30,12 @@ struct Cli {
     /// Where the website keeps the user's ratings and settings. Back this up.
     #[arg(long, default_value = "data/web")]
     data_dir: PathBuf,
+
+    /// Another name this server is opened by, such as a domain of yours (repeatable). IP
+    /// addresses, single-word names and .local names always work; others are refused, so
+    /// websites can't reach this server by pointing their own domain at it.
+    #[arg(long = "allowed-host", value_name = "NAME")]
+    allowed_hosts: Vec<String>,
 
     /// Don't cache TMDB answers.
     #[arg(long)]
@@ -72,7 +78,7 @@ async fn main() -> Result<()> {
          in the app)",
         cli.listen
     );
-    axum::serve(listener, router(Arc::new(server)).merge(web::router(site)))
+    axum::serve(listener, app(Arc::new(server), site, cli.allowed_hosts))
         .await
         .context("server stopped")
 }

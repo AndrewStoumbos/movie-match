@@ -112,7 +112,9 @@ README.md for the roadmap.
 - `server/src/web.rs` the website: one user, no login, for a home network only. `Web` holds
   the state behind a mutex (never held across an `.await`), ranks in the background
   (`RankingJob` ids drop replaced jobs), and ranks + syncs daily (`keep_fresh`). JSON API
-  under `/api`; changes need the `x-movie-match` header, so other sites can't make them.
+  under `/api`; changes need the `x-movie-match` header, so other sites can't make them,
+  and `app` (what `main` serves; test through it) refuses hosts that could be a site's own
+  domain pointed here (DNS rebinding): IPs, one-word and `.local` names, `--allowed-host`.
   `version` goes up when pages should reload. `server/web/` is plain HTML/CSS/JS built
   into the binary, no build step: keep wording in step with `app.rs`, and put outside
   text in as text (`h()`), never HTML. A new feature goes in the library first, then both

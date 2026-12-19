@@ -39,7 +39,8 @@ const MAX_UPLOAD: usize = 10 * 1024 * 1024;
 
 /// The header the pages send with every change. Another website's page can't add it to
 /// a request without the browser asking this server first, which it never allows, so
-/// no other site can change anything here through the user's browser.
+/// no other site can change anything here through the user's browser. That holds only
+/// because [`crate::app`] refuses sites posing as this one.
 const CHANGE_HEADER: HeaderName = HeaderName::from_static("x-movie-match");
 
 /// The website's settings, the same as the desktop app's where both have them.

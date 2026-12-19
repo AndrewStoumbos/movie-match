@@ -7,11 +7,14 @@
 
 pub mod web;
 
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, Request, State};
+use axum::http::uri::Authority;
 use axum::http::{header, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
@@ -54,6 +57,55 @@ impl Server {
     }
 }
 
+/// Everything the server answers: the desktop app's TMDB requests and the website, only
+/// under a host from [`is_known_host`] or one of `allowed_hosts`.
+pub fn app(server: Arc<Server>, site: Arc<web::Web>, allowed_hosts: Vec<String>) -> Router {
+    let allowed: Arc<[String]> = allowed_hosts.into();
+    router(server)
+        .merge(web::router(site))
+        .layer(middleware::from_fn_with_state(allowed, only_known_hosts))
+}
+
+/// Refuses requests for a host this server isn't known as. Otherwise any website could
+/// point its own domain at this server (DNS rebinding), and browsers would then let its
+/// scripts use everything here as if they were the website's own.
+async fn only_known_hosts(
+    State(allowed): State<Arc<[String]>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|host| host.to_str().ok())
+        .and_then(|host| host.parse::<Authority>().ok());
+    let known = host.is_some_and(|host| {
+        let host = host.host();
+        is_known_host(host) || allowed.iter().any(|name| name.eq_ignore_ascii_case(host))
+    });
+    if known {
+        next.run(request).await
+    } else {
+        // 403 for the same reason as in `tmdb`.
+        let why = "This server doesn't answer to that name. Open it by its IP address, or \
+                   start it with --allowed-host and the name.";
+        (StatusCode::FORBIDDEN, why).into_response()
+    }
+}
+
+/// Whether `host` (without a port) can only be this server's own: an IP address, which
+/// no DNS answer is involved in, or a name nobody can register on the internet, being
+/// either a single word such as `localhost` or under `.local`.
+fn is_known_host(host: &str) -> bool {
+    let address = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host);
+    let name = host.to_ascii_lowercase();
+    address.parse::<IpAddr>().is_ok() || !name.contains('.') || name.ends_with(".local")
+}
+
+/// The desktop app's TMDB requests, and `/health`.
 pub fn router(server: Arc<Server>) -> Router {
     Router::new()
         .route(&format!("{SERVER_TMDB_PATH}/{{*path}}"), get(tmdb))

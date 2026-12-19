@@ -16,7 +16,8 @@ use movie_match::dates::Date;
 use movie_match::letterboxd::LetterboxdClient;
 use movie_match::store::Store;
 use movie_match::tmdb::TmdbClient;
-use movie_match_server::web::{router, Web};
+use movie_match_server::web::Web;
+use movie_match_server::{app, Server};
 use serde_json::{json, Value};
 
 /// Genre ids.
@@ -167,7 +168,9 @@ impl Site {
             Store::new(dir.join("data")),
             Some(dir.join("cache/web")),
         );
-        let addr = serve(router(Arc::clone(&web))).await;
+        let server = Server::new("key".into(), format!("http://{tmdb}"), None).expect("server");
+        let allowed = vec!["movies.example.org".to_string()];
+        let addr = serve(app(Arc::new(server), Arc::clone(&web), allowed)).await;
         Self {
             web,
             url: format!("http://{addr}"),
@@ -544,4 +547,64 @@ async fn a_failed_ranking_is_tried_again_at_the_next_check() {
     site.settled().await;
 
     assert!(asked.load(Ordering::SeqCst) > before);
+}
+
+#[tokio::test]
+async fn a_website_pointing_its_domain_here_is_refused() {
+    let site = Site::new("rebinding").await;
+    site.import(CSV).await;
+    site.settled().await;
+    let ask = |method: reqwest::Method, path: &str, host: &str| {
+        http()
+            .request(method, format!("{}{path}", site.url))
+            .header("host", host)
+            // What its script could add, the browser taking both for one site.
+            .header("x-movie-match", "1")
+            .header("content-type", "application/json")
+            .body("{}")
+            .send()
+    };
+    let status =
+        |answer: reqwest::Result<reqwest::Response>| answer.expect("request").status().as_u16();
+
+    for host in [
+        "evil.example",
+        "evil.example:8765",
+        "EVIL.example.",
+        "192.168.1.5.evil.example",
+        "localhost.evil.example",
+        "localhost@evil.example",
+        "evil.example/.local",
+        "movies.example.org.evil.example",
+        "",
+    ] {
+        for (method, path) in [
+            (reqwest::Method::GET, "/"),
+            (reqwest::Method::GET, "/api/state"),
+            (reqwest::Method::GET, "/tmdb/movie/1"),
+            (reqwest::Method::POST, "/api/clear"),
+        ] {
+            let answer = status(ask(method, path, host).await);
+            // The web server itself answers 400 to a host that isn't one at all.
+            assert!(matches!(answer, 400 | 403), "{host} {path}: {answer}");
+        }
+    }
+    assert!(site.dir.join("cache/web").exists(), "nothing was cleared");
+
+    for host in [
+        "127.0.0.1:8765",
+        "192.168.1.5:8765",
+        "[::1]:8765",
+        "[fd00::5]",
+        "localhost:8765",
+        // Another container, or the home network's own names.
+        "movie-match-server:8765",
+        "minipc.local",
+        "Movies.example.org:443",
+    ] {
+        for path in ["/", "/api/state", "/health", "/tmdb/movie/1"] {
+            let answer = status(ask(reqwest::Method::GET, path, host).await);
+            assert_eq!(answer, 200, "{host} {path}");
+        }
+    }
 }
