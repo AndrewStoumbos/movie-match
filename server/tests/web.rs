@@ -1,258 +1,17 @@
-//! The website's API, with a stand-in TMDB and Letterboxd.
+//! One person's part of the website, with a stand-in TMDB and Letterboxd.
+
+mod common;
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{Path, Query};
 use axum::http::StatusCode;
-use axum::response::IntoResponse;
-use axum::routing::get;
-use axum::{Json, Router};
-use movie_match::catalog::today;
-use movie_match::dates::Date;
-use movie_match::letterboxd::LetterboxdClient;
-use movie_match::store::Store;
+use axum::Router;
+use common::{http, listed, serve, Site, CSV};
 use movie_match::tmdb::TmdbClient;
-use movie_match_server::web::Web;
-use movie_match_server::{app, Server};
 use serde_json::{json, Value};
-
-/// Genre ids.
-const DRAMA: u32 = 18;
-const COMEDY: u32 = 35;
-
-/// The stand-in TMDB's films: id, title, genre, and days from today to its release.
-const FILMS: [(u64, &str, u32, i64); 6] = [
-    (1, "Arrival", DRAMA, -3000),
-    (2, "Cats", COMEDY, -2000),
-    (3, "Heat", DRAMA, -9000),
-    (10, "Soon a Drama", DRAMA, 30),
-    (11, "Soon a Comedy", COMEDY, 60),
-    (20, "Just Out", DRAMA, -10),
-];
-
-const CSV: &str = "Name,Year,Rating\nArrival,2016,5\nCats,2019,1\n";
-
-fn release_date(days: i64) -> String {
-    Date::from_unix_days(today() + days).to_string()
-}
-
-fn film(id: u64) -> Option<Value> {
-    let (id, title, genre, days) = FILMS.into_iter().find(|film| film.0 == id)?;
-    Some(json!({
-        "id": id,
-        "title": title,
-        "release_date": release_date(days),
-        "genres": [{ "id": genre, "name": format!("Genre {genre}") }],
-        "vote_average": if days < 0 { 7.0 } else { 0.0 },
-        "vote_count": if days < 0 { 500 } else { 0 },
-    }))
-}
-
-fn films(ids: &[u64]) -> Json<Value> {
-    let results: Vec<Value> = ids.iter().filter_map(|id| film(*id)).collect();
-    Json(json!({ "page": 1, "results": results, "total_pages": 1, "total_results": results.len() }))
-}
-
-async fn serve(app: Router) -> SocketAddr {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind loopback");
-    let addr = listener.local_addr().expect("address");
-    tokio::spawn(async move { axum::serve(listener, app).await });
-    addr
-}
-
-fn http() -> reqwest::Client {
-    reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .expect("HTTP client")
-}
-
-async fn tmdb() -> SocketAddr {
-    let details = |Path(id): Path<u64>| async move {
-        film(id).map_or_else(
-            || StatusCode::NOT_FOUND.into_response(),
-            |film| Json(film).into_response(),
-        )
-    };
-    let discover = |Query(query): Query<Vec<(String, String)>>| async move {
-        // Only Recent asks for a least number of votes.
-        if query.iter().any(|(name, _)| name == "vote_count.gte") {
-            films(&[20])
-        } else {
-            films(&[10, 11])
-        }
-    };
-    let search = |Query(query): Query<Vec<(String, String)>>| async move {
-        let wanted = query
-            .iter()
-            .find(|(name, _)| name == "query")
-            .map(|(_, value)| value.to_lowercase())
-            .unwrap_or_default();
-        let found: Vec<u64> = FILMS
-            .iter()
-            .filter(|(_, title, ..)| title.to_lowercase().contains(&wanted))
-            .map(|film| film.0)
-            .collect();
-        films(&found)
-    };
-    serve(
-        Router::new()
-            .route("/movie/popular", get(|| async { films(&[1, 2, 3]) }))
-            .route("/movie/{id}", get(details))
-            .route("/discover/movie", get(discover))
-            .route("/search/movie", get(search))
-            .route(
-                "/movie/{id}/videos",
-                get(|| async { Json(json!({ "results": [] })) }),
-            )
-            .route(
-                "/movie/{id}/watch/providers",
-                get(|| async {
-                    Json(json!({ "results": {
-                        "GB": { "flatrate": [{ "provider_name": "BBC iPlayer" }] },
-                        "US": { "flatrate": [{ "provider_name": "Hulu" }] },
-                    } }))
-                }),
-            ),
-    )
-    .await
-}
-
-/// A Letterboxd where everyone has just rated Heat.
-async fn letterboxd() -> SocketAddr {
-    let feed = "<rss xmlns:letterboxd=\"l\" xmlns:tmdb=\"t\"><channel><item>\
-        <letterboxd:filmTitle>Heat</letterboxd:filmTitle>\
-        <letterboxd:filmYear>1995</letterboxd:filmYear>\
-        <letterboxd:memberRating>4.5</letterboxd:memberRating>\
-        <tmdb:movieId>3</tmdb:movieId></item></channel></rss>";
-    serve(Router::new().route("/{name}/rss/", get(move || async move { feed }))).await
-}
-
-/// The website on a folder of its own.
-struct Site {
-    web: Arc<Web>,
-    url: String,
-    dir: PathBuf,
-}
-
-impl Site {
-    async fn new(name: &str) -> Self {
-        Self::with_tmdb(name, tmdb().await).await
-    }
-
-    /// The website asking the TMDB at `tmdb`, on a new folder.
-    async fn with_tmdb(name: &str, tmdb: SocketAddr) -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "movie-match-test-web-{name}-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        Self::start(dir, tmdb).await
-    }
-
-    /// The website on `dir`'s files, as after a restart.
-    async fn open(dir: PathBuf) -> Self {
-        Self::start(dir, tmdb().await).await
-    }
-
-    async fn start(dir: PathBuf, tmdb: SocketAddr) -> Self {
-        let web = Web::new(
-            TmdbClient::with_base_url(http(), "key".into(), format!("http://{tmdb}")),
-            LetterboxdClient::with_base_url(http(), format!("http://{}", letterboxd().await)),
-            Store::new(dir.join("data")),
-            Some(dir.join("cache/web")),
-        );
-        let server = Server::new("key".into(), format!("http://{tmdb}"), None).expect("server");
-        let allowed = vec!["movies.example.org".to_string()];
-        let addr = serve(app(Arc::new(server), Arc::clone(&web), allowed)).await;
-        Self {
-            web,
-            url: format!("http://{addr}"),
-            dir,
-        }
-    }
-
-    async fn get(&self, path: &str) -> (StatusCode, Value) {
-        let answer = http().get(format!("{}/api/{path}", self.url)).send().await;
-        read(answer.expect("request")).await
-    }
-
-    async fn post(&self, path: &str, body: impl Into<reqwest::Body>) -> (StatusCode, Value) {
-        let answer = http()
-            .post(format!("{}/api/{path}", self.url))
-            .header("x-movie-match", "1")
-            .header("content-type", "application/json")
-            .body(body)
-            .send()
-            .await;
-        read(answer.expect("request")).await
-    }
-
-    async fn import(&self, csv: &str) -> String {
-        let (status, answer) = self
-            .post("import?name=ratings.csv&region=gb", csv.to_string())
-            .await;
-        assert_eq!(status, StatusCode::OK, "{answer}");
-        answer["message"].as_str().expect("message").to_string()
-    }
-
-    /// The state once nothing is running in the background.
-    async fn settled(&self) -> Value {
-        for _ in 0..500 {
-            let (_, state) = self.get("state").await;
-            if state["job"].is_null() && state["syncing"] == false {
-                return state;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!("still ranking");
-    }
-
-    /// The titles in a list, as (place, title).
-    async fn titles(&self, list: &str) -> Vec<(u64, String)> {
-        let (status, answer) = self.get(&format!("lists/{list}")).await;
-        assert_eq!(status, StatusCode::OK, "{answer}");
-        answer["films"]
-            .as_array()
-            .expect("films")
-            .iter()
-            .map(|card| {
-                let title = card["film"]["title"].as_str().expect("title");
-                (card["place"].as_u64().expect("place"), title.to_string())
-            })
-            .collect()
-    }
-
-    fn saved(&self, file: &str) -> Value {
-        let text = std::fs::read_to_string(self.dir.join("data").join(file)).expect("saved file");
-        serde_json::from_str(&text).expect("JSON")
-    }
-}
-
-impl Drop for Site {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
-async fn read(answer: reqwest::Response) -> (StatusCode, Value) {
-    let status = StatusCode::from_u16(answer.status().as_u16()).expect("status");
-    let text = answer.text().await.expect("body");
-    (
-        status,
-        serde_json::from_str(&text).unwrap_or(Value::String(text)),
-    )
-}
-
-fn listed(titles: &[(u64, &str)]) -> Vec<(u64, String)> {
-    titles.iter().map(|(p, t)| (*p, t.to_string())).collect()
-}
 
 #[tokio::test]
 async fn importing_ratings_ranks_both_lists() {
@@ -303,10 +62,7 @@ async fn lists_are_filtered_and_hidden_films_stay_hidden_after_a_restart() {
         .post("interest", r#"{"id":10,"interested":false}"#)
         .await;
     assert_eq!(status, StatusCode::OK);
-    let dir = site.dir.clone();
-    std::mem::forget(site);
-    let site = Site::open(dir).await;
-    site.web.rank_if_stale();
+    let site = site.restarted().await;
     site.settled().await;
 
     assert_eq!(
@@ -354,13 +110,11 @@ async fn letterboxd_is_synced_after_the_days_ranking() {
     assert_eq!(status, StatusCode::OK, "{answer}");
     site.settled().await;
     // Already ranked today: nothing to do until tomorrow, or a restart.
-    site.web.rank_if_stale();
+    site.site.rank_if_stale();
     assert_eq!(site.settled().await["ratings"]["total"], 2);
 
-    let dir = site.dir.clone();
-    std::mem::forget(site);
-    let site = Site::open(dir).await;
-    site.web.rank_if_stale();
+    let site = site.restarted().await;
+    site.site.rank_if_stale();
     for _ in 0..500 {
         if site.settled().await["ratings"]["total"] == 3 {
             break;
@@ -452,7 +206,7 @@ async fn bad_settings_and_files_change_nothing() {
         let (status, _) = site.post("import?name=ratings.csv", bad).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
     }
-    assert!(!site.dir.join("data").exists());
+    assert!(!site.dir.join("data/users").exists());
 }
 
 #[tokio::test]
@@ -543,7 +297,7 @@ async fn a_failed_ranking_is_tried_again_at_the_next_check() {
     assert!(site.settled().await["error"].is_string());
     let before = asked.load(Ordering::SeqCst);
 
-    site.web.rank_if_stale();
+    site.site.rank_if_stale();
     site.settled().await;
 
     assert!(asked.load(Ordering::SeqCst) > before);
@@ -558,6 +312,7 @@ async fn a_website_pointing_its_domain_here_is_refused() {
         http()
             .request(method, format!("{}{path}", site.url))
             .header("host", host)
+            .header("cookie", &site.cookie)
             // What its script could add, the browser taking both for one site.
             .header("x-movie-match", "1")
             .header("content-type", "application/json")
@@ -642,7 +397,8 @@ async fn the_desktop_app_works_whatever_the_server_is_called() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn settings_saved_at_once_leave_the_file_as_the_server_has_them() {
     let site = Site::new("settings-race").await;
-    for round in 0..20 {
+    // Within what one person may do in a minute.
+    for round in 0..6 {
         let saves = (1..=8).map(|pages| {
             let body = json!({ "upcoming_pages": pages, "recent_months": round + 1 });
             site.post("settings", body.to_string())

@@ -17,6 +17,9 @@ const SETTINGS_FILE: &str = "settings.json";
 const RATINGS_FILE: &str = "ratings.json";
 const NOT_INTERESTED_FILE: &str = "not_interested.json";
 
+/// Every file a [`Store`] keeps.
+pub const FILES: [&str; 3] = [SETTINGS_FILE, RATINGS_FILE, NOT_INTERESTED_FILE];
+
 /// The user's imported ratings. TMDB ids are filled in after the first match, so
 /// later runs skip the title searches.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -91,13 +94,18 @@ impl Store {
     }
 
     fn save<T: Serialize>(&self, name: &str, value: &T) -> Result<()> {
-        let path = self.dir.join(name);
-        let json = serde_json::to_string_pretty(value).context("could not encode app data")?;
-        fs::create_dir_all(&self.dir)
-            .with_context(|| format!("could not create {}", self.dir.display()))?;
-        // Write to a temporary file and rename it, so a crash never leaves half a file.
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, json).with_context(|| format!("could not write {}", tmp.display()))?;
-        fs::rename(&tmp, &path).with_context(|| format!("could not write {}", path.display()))
+        write_json(&self.dir.join(name), value)
     }
+}
+
+/// Writes `value` to `path`, creating its folder. The file is replaced whole, so a crash
+/// never leaves half of one.
+pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    let json = serde_json::to_string_pretty(value).context("could not encode app data")?;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).with_context(|| format!("could not create {}", dir.display()))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, json).with_context(|| format!("could not write {}", tmp.display()))?;
+    fs::rename(&tmp, path).with_context(|| format!("could not write {}", path.display()))
 }

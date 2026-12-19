@@ -5,19 +5,24 @@
 //! and status through, and caches successful answers for everyone: the catalog and
 //! track records are the same for every user, so one fetch serves them all.
 
+pub mod accounts;
+pub mod failure;
+mod limit;
+pub mod site;
 pub mod web;
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{Path, Query, Request, State};
-use axum::http::uri::Authority;
-use axum::http::{header, StatusCode};
+use axum::extract::{ConnectInfo, Path, Query, Request, State};
+use axum::http::uri::{Authority, Uri};
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use axum::Router;
+use failure::Failure;
 use movie_match::cache::DiskCache;
 use movie_match::catalog::CATALOG_MAX_AGE;
 use movie_match::fetch::{DETAILS_MAX_AGE, FILMOGRAPHY_MAX_AGE, WATCH_MAX_AGE};
@@ -57,41 +62,187 @@ impl Server {
     }
 }
 
-/// Everything the server answers: the desktop app's TMDB requests, and the website, that
-/// only under a host from [`is_known_host`] or one of `allowed_hosts`.
-pub fn app(server: Arc<Server>, site: Arc<web::Web>, allowed_hosts: Vec<String>) -> Router {
-    let allowed: Arc<[String]> = allowed_hosts.into();
-    // Not on the TMDB requests: they hold nothing of the user's, and desktop apps may
-    // already use this server by any name.
-    let site = web::router(site).layer(middleware::from_fn_with_state(allowed, only_known_hosts));
-    router(server).merge(site)
+/// The names this server goes by, besides those of [`is_known_host`].
+#[derive(Debug, Clone, Default)]
+pub struct Names {
+    /// Other names the website answers to.
+    pub allowed: Vec<String>,
+    /// The name it has on the internet, behind a proxy that handles HTTPS and says who is
+    /// asking in `X-Forwarded-For`.
+    pub public: Option<String>,
 }
 
-/// Refuses requests for a host this website isn't known as. Otherwise any other one could
-/// point its own domain at this server (DNS rebinding), and browsers would then let its
-/// scripts read and change the user's ratings as if they were this website's own.
-async fn only_known_hosts(
-    State(allowed): State<Arc<[String]>>,
-    request: Request,
-    next: Next,
-) -> Response {
+const FORWARDED_FOR: &str = "x-forwarded-for";
+const FORWARDED_PROTO: &str = "x-forwarded-proto";
+
+impl Names {
+    fn is_public(&self, name: &str) -> bool {
+        let public = self.public.as_deref();
+        public.is_some_and(|public| public.eq_ignore_ascii_case(name))
+    }
+
+    /// Whether a request came in from the internet: straight from an address there, or
+    /// through the proxy. That always adds the header, so nobody out there can leave it
+    /// off, whatever name they ask for. ([`proxy_mistake`] looks for ones that don't.)
+    fn is_from_outside(&self, request: &Request) -> bool {
+        self.is_public(&host_name(request))
+            || request.headers().contains_key(FORWARDED_FOR)
+            || sender(request).is_some_and(|address| !is_home_address(address))
+    }
+}
+
+/// The address a request came straight from: the proxy's, if it came through one.
+fn sender(request: &Request) -> Option<IpAddr> {
+    let direct = request.extensions().get::<ConnectInfo<SocketAddr>>();
+    direct.map(|direct| direct.0.ip().to_canonical())
+}
+
+/// Whether an address is this computer's or one only a private network can have.
+fn is_home_address(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(v4) => {
+            // 100.64.0.0/10 is for networks such as Tailscale.
+            let [a, b, ..] = v4.octets();
+            let is_shared = a == 100 && b & 0xc0 == 64;
+            v4.is_loopback() || v4.is_private() || v4.is_link_local() || is_shared
+        }
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
+    }
+}
+
+/// Who sent a request.
+#[derive(Debug, Clone)]
+pub struct Visitor {
+    /// Whether they came from the internet, rather than straight from the home network.
+    pub outside: bool,
+    /// Whether their browser is on HTTPS, as far as the proxy says.
+    pub https: bool,
+    /// What to count their tries by: their address, or for IPv6 their part of the network,
+    /// as one person has countless addresses there. `None` if it isn't known.
+    pub address: Option<IpAddr>,
+}
+
+impl Visitor {
+    fn of(request: &Request, names: &Names) -> Self {
+        // The last address is the one the proxy added; anyone can send the others.
+        let forwarded = request.headers().get_all(FORWARDED_FOR).iter().next_back();
+        let forwarded = forwarded
+            .filter(|_| names.public.is_some())
+            .and_then(|list| list.to_str().ok()?.rsplit(',').next()?.trim().parse().ok());
+        let address = forwarded.or(sender(request));
+        let scheme = request.headers().get(FORWARDED_PROTO);
+        Self {
+            outside: names.is_from_outside(request),
+            https: names.is_public(&host_name(request))
+                || scheme.is_some_and(|scheme| scheme == "https"),
+            address: address.map(|address: IpAddr| match address.to_canonical() {
+                IpAddr::V6(v6) => IpAddr::V6((u128::from(v6) >> 64 << 64).into()),
+                v4 => v4,
+            }),
+        }
+    }
+}
+
+/// Everything the server answers: the desktop app's TMDB requests, and the website, that
+/// only under a host from [`is_known_host`] or one of `names`.
+pub fn app(server: Arc<Server>, site: Arc<site::Site>, names: Names) -> Router {
+    let names = Arc::new(names);
+    let site = site::router(site).layer(middleware::from_fn_with_state(
+        Arc::clone(&names),
+        only_known_hosts,
+    ));
+    router(server)
+        .layer(middleware::from_fn_with_state(names, tmdb_only_from_home))
+        .merge(site)
+}
+
+/// The name a request was sent to, without the port. Empty if it isn't one.
+fn host_name(request: &Request) -> String {
     let host = request
         .headers()
         .get(header::HOST)
         .and_then(|host| host.to_str().ok())
         .and_then(|host| host.parse::<Authority>().ok());
-    let name = host
-        .as_ref()
-        .map_or("", |host| host.host())
-        .trim_end_matches('.');
-    if is_known_host(name) || allowed.iter().any(|known| known.eq_ignore_ascii_case(name)) {
-        return next.run(request).await;
+    host.map_or_else(String::new, |host| {
+        host.host().trim_end_matches('.').to_string()
+    })
+}
+
+/// Keeps the desktop app's TMDB requests off the internet once the website is on it: they
+/// use this server's key, with no sign-in. At home any name will do, as they hold nothing
+/// of anyone's and desktop apps may already use this server by any.
+async fn tmdb_only_from_home(
+    State(names): State<Arc<Names>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let is_tmdb = request.uri().path().starts_with(SERVER_TMDB_PATH);
+    if is_tmdb && names.public.is_some() && names.is_from_outside(&request) {
+        let why = "The desktop app can use this server only on its home network.";
+        return (StatusCode::FORBIDDEN, why).into_response();
     }
-    let why = format!(
-        "Movie Match doesn't answer to the name \"{name}\". Open it by its IP address, or \
-         start the server with --allowed-host {name} if the name is yours."
-    );
-    (StatusCode::FORBIDDEN, why).into_response()
+    next.run(request).await
+}
+
+/// Refuses requests for a host this website isn't known as. Otherwise any other one could
+/// point its own domain at this server (DNS rebinding), and browsers would then let its
+/// scripts read and change the user's ratings as if they were this website's own. The
+/// rest go on with their [`Visitor`].
+async fn only_known_hosts(
+    State(names): State<Arc<Names>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let name = host_name(&request);
+    let is_public = names.is_public(&name);
+    let is_allowed = || names.allowed.iter().any(|n| n.eq_ignore_ascii_case(&name));
+    if !is_known_host(&name) && !is_public && !is_allowed() {
+        let why = format!(
+            "Movie Match doesn't answer to the name \"{name}\". Open it by its IP address, or \
+             start the server with --allowed-host {name} if the name is yours."
+        );
+        return (StatusCode::FORBIDDEN, why).into_response();
+    }
+    let scheme = request.headers().get(FORWARDED_PROTO);
+    if is_public && scheme.is_some_and(|scheme| scheme == "http") {
+        // Never a password over a connection others can read.
+        let path = request.uri().path_and_query().map_or("/", |p| p.as_str());
+        return Redirect::permanent(&format!("https://{name}{path}")).into_response();
+    }
+    if let Some(why) = proxy_mistake(&request, &name, is_public) {
+        return Failure(StatusCode::FORBIDDEN, why.into()).into_response();
+    }
+    let visitor = Visitor::of(&request, &names);
+    request.extensions_mut().insert(visitor);
+    request.extensions_mut().insert(Arc::clone(&names));
+    let mut answer = next.run(request).await;
+    if is_public {
+        answer.headers_mut().insert(
+            header::STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static("max-age=31536000"),
+        );
+    }
+    answer
+}
+
+/// What's wrong if a request came through a proxy that hides who is asking, as some do
+/// unless told otherwise. Everyone on the internet would pass for someone at home, so the
+/// website stays shut until it's put right.
+fn proxy_mistake(request: &Request, name: &str, is_public: bool) -> Option<&'static str> {
+    if is_public && !request.headers().contains_key(FORWARDED_FOR) {
+        return Some(
+            "The proxy in front of this site has to add the X-Forwarded-For header. See \
+             \"On the internet\" in Movie Match's README.",
+        );
+    }
+    // Browsers say which site a change comes from: the name in their address bar.
+    let origin = request.headers().get(header::ORIGIN)?.to_str().ok()?;
+    let origin = origin.parse::<Uri>().ok()?;
+    let asked = origin.host()?.trim_end_matches('.');
+    (!asked.eq_ignore_ascii_case(name)).then_some(
+        "This came from another site, or through a proxy that has to pass on the Host \
+         header. See \"On the internet\" in Movie Match's README.",
+    )
 }
 
 /// Endings that home networks use for their own devices and no website can have: the
@@ -260,4 +411,44 @@ fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn visitor(from: &str) -> Visitor {
+        let from: IpAddr = from.parse().expect("address");
+        let request = Request::builder()
+            .header("host", "192.168.1.5:8765")
+            .extension(ConnectInfo(SocketAddr::new(from, 5000)))
+            .body(axum::body::Body::empty())
+            .expect("request");
+        Visitor::of(&request, &Names::default())
+    }
+
+    #[test]
+    fn only_private_addresses_are_home() {
+        for home in [
+            "127.0.0.1",
+            "192.168.1.20",
+            "172.18.0.1",
+            "100.72.34.29",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:10.0.0.2",
+        ] {
+            assert!(!visitor(home).outside, "{home}");
+        }
+        // Such as through a port the router forwards.
+        for outside in [
+            "203.0.113.9",
+            "100.128.0.1",
+            "2001:db8::1",
+            "::ffff:8.8.8.8",
+        ] {
+            assert!(visitor(outside).outside, "{outside}");
+        }
+    }
 }

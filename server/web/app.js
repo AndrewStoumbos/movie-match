@@ -41,7 +41,12 @@ async function api(path, { body, text, ...options } = {}) {
       body: changes ? (text ?? JSON.stringify(body ?? {})) : undefined,
     });
   } catch {
-    throw new Error("Couldn't reach the Movie Match server. Check that it's running and you're on the same network.");
+    throw new Error("Couldn't reach the Movie Match server. Check your connection and that it's running.");
+  }
+  if (response.status === 401) {
+    // Signed out here or elsewhere: a fresh page asks to sign in, and keeps nothing.
+    location.reload();
+    return new Promise(() => {});
   }
   const answer = await response.json().catch(() => null);
   if (!response.ok) throw new Error(answer?.error ?? `The server answered with an error (${response.status}).`);
@@ -883,17 +888,224 @@ function resyncPanel({ summary, changes, upcoming, recent, waiting }) {
   );
 }
 
+// ---- Accounts ------------------------------------------------------------------------------
+
+/** Who is signed in: `{ id, name, owner }`. */
+let me = null;
+
+const PASSWORD_HINT = "At least 10 characters. A few random words work well.";
+
+/** A labelled text box, as [row, input]. */
+function field(id, label, hint, attrs = {}) {
+  const input = h("input", { id, name: id, required: true, "aria-describedby": hint && `${id}-hint`, ...attrs });
+  return [h("div", { class: "field" }, h("label", { for: id }, label), input, hint && h("p", { class: "soft", id: `${id}-hint` }, hint)), input];
+}
+
+const nameField = () =>
+  field("username", "Username", null, { autocomplete: "username", autocapitalize: "none", spellcheck: "false", maxlength: 30 });
+const passwordField = (label = "Password") =>
+  field("current-password", label, null, { type: "password", autocomplete: "current-password", maxlength: 128 });
+const newPasswordField = (label = "Password") =>
+  field("new-password", label, PASSWORD_HINT, { type: "password", autocomplete: "new-password", minlength: 10, maxlength: 128 });
+
+/** A form that runs `send` once at a time and shows what goes wrong under its fields. */
+function accountForm(fields, text, send, extra) {
+  const wrong = h("p", { class: "error", role: "alert", hidden: true });
+  const go = h("button", { class: "main" }, text);
+  return h(
+    "form",
+    {
+      class: "stack",
+      onsubmit: async (event) => {
+        event.preventDefault();
+        go.disabled = true;
+        wrong.hidden = true;
+        try {
+          await send();
+        } catch (error) {
+          wrong.textContent = error.message;
+          wrong.hidden = false;
+        }
+        go.disabled = false;
+      },
+    },
+    fields,
+    wrong,
+    h("div", { class: "row" }, go, extra),
+  );
+}
+
+/** Starts over as whoever is signed in now, with nothing left of anyone before. */
+function startOver() {
+  history.replaceState(null, "", "/");
+  location.reload();
+}
+
+function signInPage({ first }) {
+  const page = h("div");
+  function draw(isNew) {
+    const [nameRow, name] = nameField();
+    const [passwordRow, password] = isNew ? newPasswordField() : passwordField();
+    const [setupRow, setup] = field(
+      "setup",
+      "Setup code",
+      "Shows that the server is yours. It's in the server's log, at the end.",
+      { autocomplete: "off", autocapitalize: "none", spellcheck: "false", maxlength: 30 },
+    );
+    const send = async () => {
+      const body = { name: name.value, password: password.value, setup: first ? setup.value : undefined };
+      await api(isNew ? "sign-up" : "sign-in", { method: "POST", body });
+      startOver();
+    };
+    const other =
+      !first && button(isNew ? "I have an account" : "Create an account", () => draw(!isNew));
+    const panel = h(
+      "div",
+      { class: "panel stack signing" },
+      h("h1", {}, first ? "Set up Movie Match" : isNew ? "Create an account" : "Sign in to Movie Match"),
+      soft(
+        first
+          ? "The first account is the owner's: it looks after the others, and gets any ratings already on this server."
+          : "Rates upcoming films by how well they match the ones you like.",
+      ),
+      accountForm([first && setupRow, nameRow, passwordRow], isNew ? "Create account" : "Sign in", send, other),
+      isNew &&
+        soft(
+          "This server keeps your username, ratings and settings, and your Letterboxd username if you add one." +
+            (first ? "" : " You can delete them all at any time under Settings."),
+        ),
+      !first && soft("Forgot your password? The owner of this site can send you a link to choose a new one."),
+    );
+    page.replaceChildren(panel);
+    (first ? setup : name).focus();
+  }
+  draw(first);
+  return page;
+}
+
+const resetCode = () => location.hash.match(/^#reset\/(\w+)$/)?.[1];
+
+function resetPage(code) {
+  const [row, password] = newPasswordField("New password");
+  const send = async () => {
+    await api("reset", { method: "POST", body: { code, password: password.value } });
+    startOver();
+  };
+  return h(
+    "div",
+    { class: "panel stack signing" },
+    h("h1", {}, "Choose a new password"),
+    soft("This signs you out on your other devices."),
+    accountForm([row], "Save and sign in", send),
+  );
+}
+
+function accountPanels() {
+  const [currentRow, current] = passwordField("Current password");
+  const [nextRow, next] = newPasswordField("New password");
+  const changePassword = accountForm([currentRow, nextRow], "Change password", async () => {
+    const body = { current: current.value, new: next.value };
+    const { message } = await api("account/password", { method: "POST", body });
+    current.value = next.value = "";
+    notify(message);
+  });
+  const signOut = async () => {
+    try {
+      await api("sign-out", { method: "POST" });
+      startOver();
+    } catch (error) {
+      notify(error.message, true);
+    }
+  };
+  return [
+    h(
+      "section",
+      { class: "panel stack" },
+      h("h2", {}, "Your account"),
+      h("div", { class: "row" }, h("p", {}, "Signed in as ", h("b", {}, me.name)), button("Sign out", signOut)),
+      h("details", {}, h("summary", {}, "Change password"), changePassword),
+      !me.owner && deleteMine(),
+    ),
+    me.owner && everyone(),
+  ];
+}
+
+function deleteMine() {
+  const [row, password] = field("delete-password", "Your password", null, {
+    type: "password",
+    autocomplete: "current-password",
+    maxlength: 128,
+  });
+  const send = async () => {
+    await api("account/delete", { method: "POST", body: { password: password.value } });
+    startOver();
+  };
+  return h(
+    "details",
+    {},
+    h("summary", {}, "Delete account"),
+    soft("Deletes your account, ratings and settings from this server for good."),
+    accountForm([row], "Delete my account", send),
+  );
+}
+
+/** Everyone's accounts, for the owner. */
+function everyone() {
+  const list = h("ul", { class: "accounts" });
+  const link = h("div", { hidden: true, class: "stack" });
+  async function draw() {
+    const accounts = await api("accounts");
+    list.replaceChildren(...accounts.map(row));
+  }
+  function row({ id, name, owner, idle_days: idle }) {
+    const used = idle === 0 ? "used today" : `last used ${plural(idle, "day")} ago`;
+    const makeLink = async () => {
+      const answer = await api(`accounts/${id}/reset`, { method: "POST" });
+      const url = new URL(answer.link, location.origin).href;
+      link.hidden = false;
+      link.replaceChildren(
+        h("label", { for: "reset-link" }, `Send ${name} this link. It works once, until tomorrow.`),
+        h("input", { id: "reset-link", readonly: true, value: url, onfocus: (event) => event.target.select() }),
+      );
+      link.lastChild.focus();
+    };
+    const remove = async () => {
+      if (!confirm(`Delete ${name}'s account, ratings and settings for good?`)) return;
+      const { message } = await api(`accounts/${id}/delete`, { method: "POST" });
+      notify(message);
+      await draw();
+    };
+    const run = (act) => () => act().catch((error) => notify(error.message, true));
+    return h(
+      "li",
+      { class: "row" },
+      h("span", {}, h("b", {}, name), " ", h("span", { class: "soft" }, owner ? "owner" : used)),
+      !owner && button("Password link", run(makeLink), { class: "small", "aria-label": `Password link for ${name}` }),
+      !owner && button("Delete", run(remove), { class: "small", "aria-label": `Delete ${name}` }),
+    );
+  }
+  draw().catch((error) => notify(error.message, true));
+  return h(
+    "section",
+    { class: "panel stack" },
+    h("h2", {}, "Everyone's accounts"),
+    soft("If someone forgets their password, send them a link to choose a new one."),
+    list,
+    link,
+  );
+}
+
 // ---- Settings ------------------------------------------------------------------------------
 
 function settingsPage() {
   const saved = state.settings;
   const inputs = {};
-  const field = (name, label, hint, attrs) => {
+  const setting = (name, label, hint, attrs) => {
     inputs[name] = h("input", { id: name, name, value: String(saved[name]), ...attrs });
     return h("div", { class: "field" }, h("label", { for: name }, label), inputs[name], hint && soft(hint));
   };
   const number = (name, label, hint, min, max) =>
-    field(name, label, hint, { type: "number", required: true, min, max });
+    setting(name, label, hint, { type: "number", required: true, min, max });
   const form = h(
     "form",
     {
@@ -911,7 +1123,7 @@ function settingsPage() {
       "section",
       { class: "panel" },
       h("h2", {}, "Letterboxd"),
-      field(
+      setting(
         "letterboxd_username",
         "Username or profile link",
         "Every day, your latest Letterboxd ratings are added. It reads your public profile feed (only your most " +
@@ -923,7 +1135,7 @@ function settingsPage() {
       "section",
       { class: "panel" },
       h("h2", {}, "Ranking"),
-      field(
+      setting(
         "upcoming_region",
         "Country",
         "Two letters, such as US or GB. Upcoming shows only films in cinemas there (blank for every country), and " +
@@ -949,13 +1161,15 @@ function settingsPage() {
       { class: "stack" },
       h("h1", {}, "Settings"),
       form,
-      h(
-        "section",
-        { class: "panel" },
-        h("h2", {}, "Downloaded data"),
-        soft("Film details from TMDB are kept on the server so later rankings are quick. Your ratings aren't affected."),
-        h("div", { class: "row" }, button("Clear downloaded data", () => change("clear"))),
-      ),
+      accountPanels(),
+      me.owner &&
+        h(
+          "section",
+          { class: "panel" },
+          h("h2", {}, "Downloaded data"),
+          soft("Film details from TMDB are kept on the server so later rankings are quick. Nobody's ratings are affected."),
+          h("div", { class: "row" }, button("Clear downloaded data", () => change("clear"))),
+        ),
     ),
     // Left alone while open, so what's typed isn't lost.
     load() {},
@@ -968,7 +1182,7 @@ const file = document.getElementById("file");
 const chooseFile = () => file.click();
 
 async function importFile(chosen) {
-  if (!chosen) return;
+  if (!chosen || !me) return;
   const resync = Boolean(state?.ratings);
   let region = "";
   try {
@@ -1103,6 +1317,7 @@ function show() {
 
 addEventListener("hashchange", () => {
   if (location.hash === "#main") return;
+  if (resetCode() || !me) return start();
   // Old news, unless it's about what opened this page, such as an import.
   if (Date.now() - noticedAt > 1000) notice.hidden = true;
   show();
@@ -1110,6 +1325,22 @@ addEventListener("hashchange", () => {
   main.focus({ preventScroll: true });
 });
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) refresh();
+  if (!document.hidden && me) refresh();
 });
-refresh();
+
+async function start() {
+  clearTimeout(timer);
+  try {
+    const answer = await api("account");
+    const code = resetCode();
+    me = code ? null : answer.account;
+    document.querySelector("nav").hidden = !me;
+    if (code) main.replaceChildren(resetPage(code));
+    else if (!me) main.replaceChildren(signInPage(answer));
+    else await refresh();
+    if (!me) main.querySelector("input")?.focus();
+  } catch (error) {
+    main.replaceChildren(h("p", { class: "error" }, error.message), button("Try again", start));
+  }
+}
+start();

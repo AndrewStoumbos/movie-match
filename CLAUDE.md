@@ -106,18 +106,36 @@ README.md for the roadmap.
   the app reads as "no such movie"; `TmdbClient` reports one with `SERVER_REFUSAL`
   as its body as a server that needs updating); TMDB statuses pass through; 200s are cached for every
   user in `data/server-cache/`, each entry holding its exact path and parameters. Listens on
-  `127.0.0.1:8765` by default; no rate limiting yet, so don't expose it beyond the machine
-  without adding some.
+  `127.0.0.1:8765` by default. Nothing under `/tmdb` is signed in or limited, so with
+  `--public-host` it's refused to anyone outside; the port itself must never be open to
+  the internet.
 
-- `server/src/web.rs` the website: one user, no login, for a home network only. `Web` holds
-  the state behind a mutex (never held across an `.await`), ranks in the background
-  (`RankingJob` ids drop replaced jobs), and ranks + syncs daily (`keep_fresh`). JSON API
-  under `/api`; changes need the `x-movie-match` header, so other sites can't make them,
-  and `app` (what `main` serves; test through it) answers for the website only to IPs,
-  one-word and home names (`HOME_ENDINGS`) and `--allowed-host`, so a site can't point its
-  own domain here (DNS rebinding). `/tmdb` and `/health` stay open to any name: desktop
-  apps already use them.
-  `version` goes up when pages should reload. `server/web/` is plain HTML/CSS/JS built
+- `server/src/accounts.rs` `Accounts`: `accounts.json` with names, Argon2 password hashes,
+  and sessions and reset codes stored only as SHA-256. An unreadable file is an error,
+  never a fresh start (everyone's account would be gone). The first account is the
+  owner's. Ids are never reused.
+- `server/src/site.rs` `Site`: the pages, `/api/account*`, signing up / in / out, and
+  `only_signed_in`, which gives each request its `Member` and their `Web` as extensions.
+  Each account's files are in `users/<id>/`; the first account adopts a library from
+  before accounts, so it needs `setup_code`, printed by `main`. Never rely on where a
+  request came from for that. Password checks go through `guarded` (limited per address,
+  and per account from outside), and wrong setup codes and taken names count as tries.
+  Ranks + syncs accounts used lately every day.
+- `server/src/limit.rs` `Limiter`: so many per key per time window.
+- `server/src/web.rs` `Web`: one person's library. Its state is behind a mutex (never held
+  across an `.await`) with the `Store` inside it, so every save holds the lock and a
+  deleted account can't write. Ranks in the background (`RankingJob` ids drop replaced
+  jobs). Handlers take `Extension<Arc<Web>>`, so one missing the sign-in layer fails. JSON
+  API under `/api`; changes need the `x-movie-match` header, so other sites can't make
+  them. `version` goes up when pages should reload.
+- `server/src/lib.rs` `app` (what `main` serves; test through it) answers for the website
+  only to IPs, one-word and home names (`HOME_ENDINGS`), `--allowed-host` and
+  `--public-host`, so a site can't point its own domain here (DNS rebinding). `Visitor`
+  says whether a request came from outside (public name, any `X-Forwarded-For`, or a
+  sender that isn't private) and which address to count it by (the proxy's
+  own, last, entry). `proxy_mistake` refuses proxies that hide either header. `/health`
+  stays open to any name, and so does `/tmdb` at home: desktop apps already use them.
+- `server/web/` the pages: plain HTML/CSS/JS built
   into the binary, no build step: keep wording in step with `app.rs`, and put outside
   text in as text (`h()`), never HTML. A new feature goes in the library first, then both
   front ends.

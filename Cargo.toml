@@ -20,3 +20,10 @@ toml = "0.8"
 
 [workspace]
 members = ["app", "server", "xtask"]
+
+# Password hashing is slow on purpose, and many times slower again without optimizing.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

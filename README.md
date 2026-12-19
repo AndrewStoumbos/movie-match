@@ -12,7 +12,7 @@ Written in Rust. Movie data comes from [TMDB](https://www.themoviedb.org/).
 - **Syncs with Letterboxd:** import your CSV export once, then your username keeps it up
   to date, and it shows how new ratings moved your lists.
 
-It runs as a website on your home network, a desktop app or a command-line tool.
+It runs as a website you host, a desktop app or a command-line tool.
 
 On MovieLens, predicting each user's newest ratings from their older ones, it has a lower
 average error than a baseline, item k-NN and SVD: 1.28 points on the 1–10 scale, against
@@ -22,23 +22,33 @@ method and caveats.
 
 ## Website
 
-The same screens as the desktop app, on your phone or any browser at home. The server
-does the ranking and keeps your ratings.
+The same screens as the desktop app, on your phone or any browser. The server does the
+ranking and keeps the ratings of everyone with an account.
 
 ```bash
 cargo run --release -p movie-match-server
 ```
 
 It needs a TMDB key in `.env` (see [Command line](#command-line)). Open
-http://127.0.0.1:8765 and import your Letterboxd `ratings.csv`, or the desktop app's
-`ratings.json` to bring its TMDB matches along. To reach it from other devices, see
+http://127.0.0.1:8765, make the first account with the setup code the server printed, and
+import your Letterboxd `ratings.csv`, or the desktop app's `ratings.json` to bring its
+TMDB matches along. To reach it from other devices, see
 [Running a Movie Match server](#running-a-movie-match-server).
 
 - It ranks your lists again every day, and picks up new Letterboxd ratings if you add
   your username under Settings.
-- It's for one person: everyone who opens it sees and changes the same ratings.
-- Your ratings, settings and hidden films are in `data/web/` (`--data-dir`). **Back up
-  that folder**; everything else is downloaded again when needed.
+- Everyone who makes an account has their own ratings, settings and lists. Anyone who can
+  open the site can make one, up to `--max-accounts` (100).
+- The **first account is the owner's**, so it needs a setup code from the server's log (in
+  Docker, `docker compose logs`). It can delete other accounts and make links for
+  people who forgot their password, under Settings. If the website was used before it had
+  accounts, the first one gets those ratings.
+- Accounts, ratings and settings are in `data/web/` (`--data-dir`). **Back up that
+  folder**; everything else is downloaded again when needed. Passwords are stored only as
+  Argon2 hashes.
+- Forgot the owner's password? Stop the server, run it once with
+  `--reset-password <username>` and the same `--data-dir`, and open the link it prints
+  after starting it again.
 
 ## Desktop app
 
@@ -114,13 +124,36 @@ the CLI with `--server http://127.0.0.1:8765`.
 
 **On another machine,** such as a home server, add `--listen 0.0.0.0:8765` to accept
 connections from the network, and use that machine's address in the app or a browser.
-There's no login or rate limiting yet, so anyone on that network can change your ratings:
-only do this on a network you trust and don't open it to the internet. Open the website by
-IP address, a one-word name or a home one such as `.local` or `.lan`. Any other name needs
-`--allowed-host`, which keeps other websites from getting in by pointing their own domain
-at it; the desktop app works by any name. `/health` answers
+Open the website by IP address, a one-word name or a home one such as `.local` or `.lan`.
+Any other name needs `--allowed-host`, which keeps other websites from getting in by
+pointing their own domain at it; the desktop app works by any name. `/health` answers
 `ok`, for uptime monitors. In a container, give `--data-dir` a folder that's kept, such as
 a mounted one.
+
+**On the internet,** put it behind a tunnel or reverse proxy that handles HTTPS, such as
+Cloudflare Tunnel or Caddy:
+
+1. Make the owner's account.
+2. Start the server with `--public-host movies.example.com`, the name people will open, and
+   point the proxy at it. The proxy **must pass on the `Host` header and add the visitor's
+   address to `X-Forwarded-For`**. Those two do it by themselves; nginx needs telling:
+
+   ```nginx
+   proxy_set_header Host $host;
+   proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+   proxy_set_header X-Forwarded-Proto $scheme;
+   ```
+
+   Otherwise everyone on the internet looks like they're at home, and can use your TMDB
+   key. Signing in through such a proxy is refused, with a message saying what's missing.
+3. Never open port 8765 itself to the internet. The desktop app's requests use your TMDB
+   key without a sign-in, and the server tells visitors from home ones by what the proxy
+   adds.
+
+With `--public-host` the desktop app's requests are answered only at home, sign-in cookies
+are sent only over HTTPS, and wrong passwords and new accounts are limited per visitor.
+Signing in to one account from the internet also stops for up to an hour after 50 wrong
+passwords, but not at home or where you're already signed in.
 
 **Updating it:** the website is part of the server, so it needs an update for anything
 new. The desktop app does its own scoring, so for the app the server only needs one when the app starts making a new kind of TMDB request: until
@@ -247,8 +280,10 @@ ranking against each other.
 │       └── store.rs            # the app's settings and app-data folder
 ├── server/                     # Movie Match server crate (axum): website and TMDB key
 │   ├── src/lib.rs              # allowed requests, shared cache, TMDB pass-through
-│   ├── src/web.rs              # the website's state, daily ranking and JSON API
-│   ├── src/main.rs             # command line: --listen, --data-dir, --allowed-host, …
+│   ├── src/web.rs              # one person's library: state, ranking and JSON API
+│   ├── src/site.rs             # the website: pages, signing in, whose library to use
+│   ├── src/accounts.rs         # accounts, passwords and sessions (accounts.json)
+│   ├── src/main.rs             # command line: --listen, --data-dir, --public-host, …
 │   ├── web/                    # the pages: plain HTML, CSS and JavaScript
 │   └── tests/                  # both, against local TMDB and Letterboxd stand-ins
 ├── xtask/                      # `cargo dev`: builds and opens the app
@@ -329,13 +364,12 @@ Done:
 - [x] Benchmark against standard recommenders
 - [x] Filtering and sorting for the lists and your ratings, and hiding films
 - [x] Trailers and where to watch
-- [x] Website for the home network
+- [x] Website, with accounts and rate limiting so it can be used away from home
 
 Next:
 
 - [ ] News links
 - [ ] Release alerts for high-scoring upcoming films
-- [ ] A login and rate limiting, so the website can be used away from home
 
 Maybe later:
 

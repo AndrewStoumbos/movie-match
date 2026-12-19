@@ -293,7 +293,9 @@ input[type="number"] {
 }
 
 input[type="search"],
-input[type="text"] {
+input[type="text"],
+input[type="password"],
+input:not([type]) {
   width: min(20rem, 100%);
 }
 
@@ -542,6 +544,37 @@ summary {
 
 .field input {
   justify-self: start;
+}
+
+/* Accounts */
+
+.signing {
+  max-width: 26rem;
+  margin: 1rem auto;
+  padding: 1.25rem;
+}
+
+summary {
+  width: fit-content;
+  padding: 0.35rem 0;
+  cursor: pointer;
+}
+
+details[open] > summary {
+  margin-bottom: 0.5rem;
+}
+
+.panel ul.accounts {
+  padding: 0;
+  list-style: none;
+}
+
+.accounts .row span:first-child {
+  flex: 1 1 12rem;
+}
+
+#reset-link {
+  width: 100%;
 }
 
 .dropping main {

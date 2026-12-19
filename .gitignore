@@ -7,6 +7,9 @@
 # Personal input (the .example version is committed)
 data/liked_movies.toml
 
+# The website's accounts, with everyone's ratings
+data/web/
+
 # TMDB download cache
 data/cache/
 data/server-cache/
