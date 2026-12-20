@@ -72,6 +72,18 @@ const IN_CINEMAS_RETRY: Duration = Duration::from_secs(5 * 60);
 /// The longest a visitor waits for them.
 const IN_CINEMAS_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The fewest rated films in a visitor's Letterboxd feed worth scoring films from.
+const PREVIEW_MIN_RATINGS: usize = 3;
+
+/// How long a visitor's scores are kept, so asking again or sharing the page costs nothing.
+const PREVIEW_MAX_AGE: Duration = Duration::from_secs(60 * 60);
+
+/// Visitors' scores kept at most.
+const PREVIEWS_KEPT: usize = 1_000;
+
+/// The longest a visitor waits for their scores, within the proxy's own limit of 100 seconds.
+const PREVIEW_TIMEOUT: Duration = Duration::from_secs(90);
+
 /// The website's settings, the same as the desktop app's where both have them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -181,7 +193,20 @@ pub struct Services {
     /// Downloads for the website alone, so clearing them can't touch anything else.
     cache_dir: Option<PathBuf>,
     rankings: Semaphore,
+    /// Visitors' rankings running at once, so members always have a turn of their own.
+    previews: Semaphore,
+    /// Visitors' scores, by lowercase Letterboxd username.
+    previewed: Mutex<HashMap<String, (Instant, Preview)>>,
     in_cinemas: tokio::sync::Mutex<InCinemas>,
+}
+
+/// A visitor's scores for the homepage's films, from their recent Letterboxd ratings.
+#[derive(Clone, Serialize)]
+pub(crate) struct Preview {
+    username: String,
+    /// The rated films the scores come from.
+    ratings: usize,
+    films: Vec<CinemaFilm>,
 }
 
 /// The films in [`Services::in_cinemas`], and when to look for newer ones.
@@ -219,7 +244,83 @@ impl Services {
             letterboxd,
             cache_dir,
             rankings: Semaphore::new(RANKINGS_AT_ONCE),
+            previews: Semaphore::new(1),
+            previewed: Mutex::default(),
             in_cinemas: tokio::sync::Mutex::default(),
+        })
+    }
+
+    fn fetcher(&self, refresh: bool) -> Fetcher {
+        let cache = self.cache_dir.as_ref().map(|dir| {
+            let cache = DiskCache::new(dir);
+            if refresh {
+                cache.refreshing()
+            } else {
+                cache
+            }
+        });
+        Fetcher::new(self.client.clone(), cache)
+    }
+
+    fn previewed(&self) -> MutexGuard<'_, HashMap<String, (Instant, Preview)>> {
+        self.previewed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Scores already found for `username` (see [`parse_username`]) lately.
+    pub(crate) fn cached_preview(&self, username: &str) -> Option<Preview> {
+        let previewed = self.previewed();
+        let (at, preview) = previewed.get(&username.to_lowercase())?;
+        (at.elapsed() < PREVIEW_MAX_AGE).then(|| preview.clone())
+    }
+
+    /// Scores the homepage's films from `username`'s recent Letterboxd ratings, for someone
+    /// without an account. Nothing is saved but the scores, for a while.
+    pub(crate) async fn preview(&self, username: &str) -> Result<Preview, Failure> {
+        let busy = || {
+            let why = "Lots of people are trying Movie Match right now. Try again in a minute.";
+            Failure(StatusCode::SERVICE_UNAVAILABLE, why.into())
+        };
+        let found = tokio::time::timeout(PREVIEW_TIMEOUT, self.find_preview(username)).await;
+        let preview = found.map_err(|_| busy())??;
+        let mut previewed = self.previewed();
+        if previewed.len() >= PREVIEWS_KEPT {
+            previewed.retain(|_, (at, _)| at.elapsed() < PREVIEW_MAX_AGE);
+        }
+        if previewed.len() < PREVIEWS_KEPT {
+            let key = username.to_lowercase();
+            previewed.insert(key, (Instant::now(), preview.clone()));
+        }
+        Ok(preview)
+    }
+
+    async fn find_preview(&self, username: &str) -> Result<Preview, Failure> {
+        let Ok(_turn) = self.previews.acquire().await else {
+            return Err(anyhow::anyhow!("the server is shutting down").into());
+        };
+        let movies = self
+            .letterboxd
+            .recent_ratings(username)
+            .await
+            .map_err(|err| Failure(StatusCode::BAD_GATEWAY, format!("{err:#}.")))?;
+        if movies.len() < PREVIEW_MIN_RATINGS {
+            return Err(Failure::bad(format!(
+                "Scores need at least {PREVIEW_MIN_RATINGS} rated films in your recent \
+                 Letterboxd activity, and {username} has {}. Create an account to import your \
+                 whole history instead.",
+                movies.len()
+            )));
+        }
+        let Ok(_ranking) = self.rankings.acquire().await else {
+            return Err(anyhow::anyhow!("the server is shutting down").into());
+        };
+        let options = Settings::default().options();
+        let ranking = recommend::rank_upcoming(&self.fetcher(false), &movies, &options).await?;
+        Ok(Preview {
+            username: username.to_string(),
+            ratings: ranking.resolved.rated.len(),
+            films: best_in_cinemas(&ranking, &BTreeSet::new()),
         })
     }
 
@@ -357,15 +458,7 @@ impl Web {
     }
 
     fn fetcher(&self, refresh: bool) -> Fetcher {
-        let cache = self.services.cache_dir.as_ref().map(|dir| {
-            let cache = DiskCache::new(dir);
-            if refresh {
-                cache.refreshing()
-            } else {
-                cache
-            }
-        });
-        Fetcher::new(self.services.client.clone(), cache)
+        self.services.fetcher(refresh)
     }
 
     /// Ranks in the background, replacing any ranking in progress. With `then_sync`,
@@ -811,13 +904,22 @@ async fn list(
 /// The best matches among films just out or about to be, oldest first. None until there's
 /// a ranking.
 async fn scored_in_cinemas(Extension(web): Extension<Arc<Web>>) -> Json<Vec<CinemaFilm>> {
-    let (from, to) = in_cinemas_dates();
     let data = web.data();
-    let mut films: Vec<_> = data
-        .ranking
+    let films = data.ranking.as_ref().map_or_else(Vec::new, |ranking| {
+        best_in_cinemas(ranking, &data.not_interested)
+    });
+    Json(films)
+}
+
+/// `ranking`'s best matches among films just out or about to be, oldest first, leaving out
+/// the films `not_interested`.
+fn best_in_cinemas(ranking: &Ranking, not_interested: &BTreeSet<u64>) -> Vec<CinemaFilm> {
+    let (from, to) = in_cinemas_dates();
+    let mut films: Vec<_> = ranking
+        .recent
         .iter()
-        .flat_map(|ranking| ranking.recent.iter().chain(&ranking.ranked))
-        .filter(|ranked| !data.not_interested.contains(&ranked.movie.id))
+        .chain(&ranking.ranked)
+        .filter(|ranked| !not_interested.contains(&ranked.movie.id))
         .filter(|ranked| {
             (from.as_str()..=to.as_str()).contains(&ranked.movie.release_date.as_str())
         })
@@ -834,7 +936,7 @@ async fn scored_in_cinemas(Extension(web): Extension<Arc<Web>>) -> Json<Vec<Cine
     films.sort_by_key(|film| std::cmp::Reverse(film.score));
     films.truncate(SCORED_IN_CINEMAS);
     films.sort_by(|a, b| a.release_date.cmp(&b.release_date));
-    Json(films)
+    films
 }
 
 #[derive(Default, Deserialize)]

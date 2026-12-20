@@ -131,14 +131,28 @@ async fn tmdb() -> SocketAddr {
     .await
 }
 
-/// A Letterboxd where everyone has just rated Heat.
+/// A Letterboxd where everyone has just rated Heat, except "fan", who has also rated
+/// Arrival and Cats, and "nobody", who isn't a member.
 async fn letterboxd() -> SocketAddr {
-    let feed = "<rss xmlns:letterboxd=\"l\" xmlns:tmdb=\"t\"><channel><item>\
-        <letterboxd:filmTitle>Heat</letterboxd:filmTitle>\
-        <letterboxd:filmYear>1995</letterboxd:filmYear>\
-        <letterboxd:memberRating>4.5</letterboxd:memberRating>\
-        <tmdb:movieId>3</tmdb:movieId></item></channel></rss>";
-    serve(Router::new().route("/{name}/rss/", get(move || async move { feed }))).await
+    let item = |title: &str, year: u32, stars: f32, id: u64| {
+        format!(
+            "<item><letterboxd:filmTitle>{title}</letterboxd:filmTitle>\
+             <letterboxd:filmYear>{year}</letterboxd:filmYear>\
+             <letterboxd:memberRating>{stars}</letterboxd:memberRating>\
+             <tmdb:movieId>{id}</tmdb:movieId></item>"
+        )
+    };
+    let feed = move |Path(name): Path<String>| async move {
+        let mut items = item("Heat", 1995, 4.5, 3);
+        match name.as_str() {
+            "nobody" => return StatusCode::NOT_FOUND.into_response(),
+            "fan" => items += &(item("Arrival", 2016, 5.0, 1) + &item("Cats", 2019, 0.5, 2)),
+            _ => {}
+        }
+        format!("<rss xmlns:letterboxd=\"l\" xmlns:tmdb=\"t\"><channel>{items}</channel></rss>")
+            .into_response()
+    };
+    serve(Router::new().route("/{name}/rss/", get(feed))).await
 }
 
 /// A stand-in mail server, and the emails sent through it.
