@@ -146,10 +146,17 @@ async fn bad_names_and_passwords_make_no_account() {
     for name in ["two", "three", "four"] {
         site.sign_up(name).await;
     }
+    // However often people try, that isn't guessing, so signing in still works.
+    for _ in 0..15 {
+        let answer = site
+            .send("sign-up", &credentials("five", PASSWORD), &[])
+            .await;
+        assert_eq!(answer.status().as_u16(), 403);
+    }
     let answer = site
-        .send("sign-up", &credentials("five", PASSWORD), &[])
+        .send("sign-in", &credentials("owner", PASSWORD), &[])
         .await;
-    assert_eq!(answer.status().as_u16(), 403);
+    assert_eq!(answer.status().as_u16(), 200);
 }
 
 #[tokio::test]

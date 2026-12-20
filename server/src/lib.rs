@@ -133,12 +133,15 @@ pub struct Visitor {
 
 impl Visitor {
     fn of(request: &Request, names: &Names) -> Self {
-        // The last address is the one the proxy added; anyone can send the others.
+        // The last address is the one the proxy added; anyone can send the others. Only the
+        // proxy, at home, is believed: someone reaching the port some other way could
+        // otherwise claim a new address with every request, and never be limited.
+        let sender = sender(request);
         let forwarded = request.headers().get_all(FORWARDED_FOR).iter().next_back();
         let forwarded = forwarded
-            .filter(|_| names.public.is_some())
+            .filter(|_| names.public.is_some() && sender.is_some_and(is_home_address))
             .and_then(|list| list.to_str().ok()?.rsplit(',').next()?.trim().parse().ok());
-        let address = forwarded.or(sender(request));
+        let address = forwarded.or(sender);
         let scheme = request.headers().get(FORWARDED_PROTO);
         let header = |name| request.headers().get(name)?.to_str().ok();
         let from_proxy = header(CLOUDFLARE_COUNTRY)
@@ -471,6 +474,36 @@ mod tests {
         ] {
             assert!(visitor(outside).outside, "{outside}");
         }
+    }
+
+    #[test]
+    fn only_a_proxy_at_home_says_who_a_visitor_is() {
+        let address = |from: &str| {
+            let from: IpAddr = from.parse().expect("address");
+            let request = Request::builder()
+                .header("host", "movies.example.org")
+                .header(FORWARDED_FOR, "10.0.0.9, 198.51.100.7")
+                .extension(ConnectInfo(SocketAddr::new(from, 5000)))
+                .body(axum::body::Body::empty())
+                .expect("request");
+            let names = Names {
+                allowed: vec![],
+                public: Some("movies.example.org".into()),
+            };
+            Visitor::of(&request, &names).address.map(|a| a.to_string())
+        };
+        let the_visitor = Some("198.51.100.7".to_string());
+        assert_eq!(address("172.18.0.1"), the_visitor, "the proxy, in Docker");
+        assert_eq!(
+            address("127.0.0.1"),
+            the_visitor,
+            "the proxy, on this computer"
+        );
+        assert_eq!(
+            address("203.0.113.5"),
+            Some("203.0.113.5".to_string()),
+            "someone reaching the port without the proxy"
+        );
     }
 
     #[test]

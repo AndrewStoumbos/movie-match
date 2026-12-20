@@ -92,6 +92,10 @@ const PREVIEW_MAX_AGE: Duration = Duration::from_secs(60 * 60);
 /// Visitors' scores kept at most.
 const PREVIEWS_KEPT: usize = 1_000;
 
+/// Visitors' rankings in all, so strangers can't keep the server busy. Only rankings count,
+/// not names that turn out to have too few ratings or none.
+const PREVIEWS: (u32, Duration) = (300, Duration::from_secs(24 * 60 * 60));
+
 /// The longest a visitor waits for their scores, within the proxy's own limit of 100 seconds.
 const PREVIEW_TIMEOUT: Duration = Duration::from_secs(90);
 
@@ -206,6 +210,8 @@ pub struct Services {
     rankings: Semaphore,
     /// Visitors' rankings running at once, so members always have a turn of their own.
     previews: Semaphore,
+    /// Visitors' rankings, for [`PREVIEWS`].
+    previews_today: Limiter<()>,
     /// Visitors' scores, by lowercase Letterboxd username and country.
     previewed: Mutex<HashMap<(String, Region), (Instant, Preview)>>,
     /// Films for visitors, by country. At most one list per two letters, however many
@@ -258,6 +264,7 @@ impl Services {
             cache_dir,
             rankings: Semaphore::new(RANKINGS_AT_ONCE),
             previews: Semaphore::new(1),
+            previews_today: Limiter::new(PREVIEWS.0, PREVIEWS.1),
             previewed: Mutex::default(),
             in_cinemas: Mutex::default(),
         })
@@ -332,6 +339,11 @@ impl Services {
                 movies.len()
             )));
         }
+        if !self.previews_today.allow(()) {
+            let why = "Lots of people have tried Movie Match today. Try again tomorrow, or \
+                       create an account.";
+            return Err(Failure(StatusCode::TOO_MANY_REQUESTS, why.into()));
+        }
         let Ok(_ranking) = self.rankings.acquire().await else {
             return Err(anyhow::anyhow!("the server is shutting down").into());
         };
@@ -340,7 +352,13 @@ impl Services {
             ..Settings::default()
         };
         let options = settings.options();
-        let ranking = recommend::rank_upcoming(&self.fetcher(false), &movies, &options).await?;
+        let ranking = recommend::rank_upcoming(&self.fetcher(false), &movies, &options).await;
+        // The details, such as folder names, go to the log rather than to a stranger.
+        let ranking = ranking.map_err(|err| {
+            eprintln!("warning: scoring films for a visitor failed: {err:#}");
+            let why = "Movie Match couldn't score films right now. Try again later.";
+            Failure(StatusCode::SERVICE_UNAVAILABLE, why.into())
+        })?;
         Ok(Preview {
             username: username.to_string(),
             ratings: ranking.resolved.rated.len(),

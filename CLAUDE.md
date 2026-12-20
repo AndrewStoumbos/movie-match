@@ -143,7 +143,7 @@ README.md for the roadmap.
   `--public-host`, so a site can't point its own domain here (DNS rebinding). `Visitor`
   says whether a request came from outside (public name, any `X-Forwarded-For`, or a
   sender that isn't private) and which address to count it by (the proxy's
-  own, last, entry). `proxy_mistake` refuses proxies that hide either header. `/health`
+  own, last, entry, believed only when the proxy is at home). `proxy_mistake` refuses proxies that hide either header. `/health`
   stays open to any name, and so does `/tmdb` at home: desktop apps already use them.
 - `server/web/` the pages: plain HTML/CSS/JS built
   into the binary, no build step: keep wording in step with `app.rs`, and put outside
@@ -157,7 +157,7 @@ README.md for the roadmap.
   plus the lowest few among widely seen films (`pick_in_cinemas`), to show lows too. Visitors can
   try it with a Letterboxd username (`/api/preview`, `Services::preview`): their recent
   feed is ranked like a library, one visitor at a time so members keep a turn, kept an
-  hour by username and country, and limited per address and site-wide only when it isn't kept. A new feature goes in the
+  hour by username and country, limited per address when it isn't kept, and site-wide only once it reaches a ranking. A new feature goes in the
   library first, then both front ends.
 
 - `xtask/`        `cargo dev` (alias in `.cargo/config.toml`): release-builds the app and

@@ -61,10 +61,9 @@ const SIGN_UP_EMAILS: (u32, Duration) = (200, DAY);
 const FORGOTTEN_PER_VISITOR: (u32, Duration) = (5, DAY);
 const FORGOTTEN_PER_ACCOUNT: (u32, Duration) = (20, DAY);
 
-/// Visitors' scores from Letterboxd, per address and for everyone. Each is a ranking, so
-/// strangers can't keep the server busy; scores found lately don't count.
+/// Visitors' looks at their scores from Letterboxd, per address. Scores found lately don't
+/// count. For the limit on everyone, see `Services::preview`.
 const PREVIEWS_PER_ADDRESS: (u32, Duration) = (10, Duration::from_secs(60 * 60));
-const PREVIEWS: (u32, Duration) = (300, DAY);
 
 /// The largest body of a request from someone not signed in.
 const MAX_FORM: usize = 4 * 1024;
@@ -100,7 +99,6 @@ pub struct Site {
     forgotten_by_visitor: Limiter<(Option<IpAddr>, u64)>,
     forgotten_by_account: Limiter<u64>,
     previews_by_address: Limiter<Option<IpAddr>>,
-    previews: Limiter<()>,
 }
 
 /// What comes after a name and password, or a code.
@@ -140,7 +138,6 @@ impl Site {
             forgotten_by_visitor: Limiter::new(FORGOTTEN_PER_VISITOR.0, FORGOTTEN_PER_VISITOR.1),
             forgotten_by_account: Limiter::new(FORGOTTEN_PER_ACCOUNT.0, FORGOTTEN_PER_ACCOUNT.1),
             previews_by_address: Limiter::new(PREVIEWS_PER_ADDRESS.0, PREVIEWS_PER_ADDRESS.1),
-            previews: Limiter::new(PREVIEWS.0, PREVIEWS.1),
         }))
     }
 
@@ -735,10 +732,15 @@ async fn preview(
     }
     let slow_down = "You've tried a few names already. Try again in an hour.";
     limited(site.previews_by_address.allow(visitor.address), slow_down)?;
-    let busy =
-        "Lots of people have tried Movie Match today. Try again tomorrow, or create an account.";
-    limited(site.previews.allow(()), busy)?;
-    Ok(Json(site.services.preview(&username, country).await?))
+    let found = site.services.preview(&username, country).await;
+    // Turned away for everyone, which isn't this visitor's doing.
+    if found
+        .as_ref()
+        .is_err_and(|failure| failure.0 == StatusCode::TOO_MANY_REQUESTS)
+    {
+        site.previews_by_address.give_back(&visitor.address);
+    }
+    Ok(Json(found?))
 }
 
 #[derive(Deserialize)]
@@ -767,6 +769,8 @@ async fn sign_up(
     Extension(visitor): Extension<Visitor>,
     Json(body): Json<NewAccount>,
 ) -> Result<Response, Failure> {
+    // A full site is no guess, so it's said before anything is counted.
+    site.accounts.has_room(site.most_accounts)?;
     // Counted like a password, so nobody can run through setup codes, or through
     // usernames to see which are taken.
     let next = site.counted(&visitor, site.sign_up(&visitor, &body));
