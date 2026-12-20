@@ -24,7 +24,7 @@ use crate::codes::{Codes, Purpose};
 use crate::failure::Failure;
 use crate::limit::Limiter;
 use crate::mail::Mailer;
-use crate::web::{self, done, Answer, Done, Services, Web};
+use crate::web::{self, done, Answer, CinemaFilm, Done, Services, Web};
 use crate::{Names, Visitor};
 
 /// How often the server checks whether today's lists still need ranking.
@@ -538,6 +538,7 @@ pub fn router(site: Arc<Site>) -> Router {
         ));
     let open = Router::new()
         .route("/api/account", get(account))
+        .route("/api/in-cinemas", get(in_cinemas))
         .route("/api/sign-up", post(sign_up))
         .route("/api/sign-in", post(sign_in))
         .route("/api/sign-out", post(sign_out))
@@ -691,6 +692,11 @@ async fn account(State(site): State<Arc<Site>>, headers: HeaderMap) -> Json<Acco
         codes: site.mailer.is_some(),
         first: site.accounts.is_empty(),
     })
+}
+
+/// For the homepage, so for anyone.
+async fn in_cinemas(State(site): State<Arc<Site>>) -> Json<Vec<CinemaFilm>> {
+    Json(site.services.in_cinemas().await)
 }
 
 #[derive(Deserialize)]

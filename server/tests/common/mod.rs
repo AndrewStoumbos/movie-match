@@ -51,6 +51,7 @@ fn film(id: u64) -> Option<Value> {
         "id": id,
         "title": title,
         "release_date": release_date(days),
+        "poster_path": format!("/{id}.jpg"),
         "genres": [{ "id": genre, "name": format!("Genre {genre}") }],
         "vote_average": if days < 0 { 7.0 } else { 0.0 },
         "vote_count": if days < 0 { 500 } else { 0 },

@@ -147,8 +147,12 @@ README.md for the roadmap.
   stays open to any name, and so does `/tmdb` at home: desktop apps already use them.
 - `server/web/` the pages: plain HTML/CSS/JS built
   into the binary, no build step: keep wording in step with `app.rs`, and put outside
-  text in as text (`h()`), never HTML. A new feature goes in the library first, then both
-  front ends.
+  text in as text (`h()`), never HTML. The address with no `#` is
+  `homePage` for everyone; signed out, anything else is `signInPage`. A visitor's films come
+  from `/api/in-cinemas` (`Services::in_cinemas`), which is open to anyone, so it asks TMDB
+  once every few hours however many visitors there are. With a ranking they come from
+  `/api/in-cinemas/scored`: the person's own lists, so every film has a score. A new feature goes in the
+  library first, then both front ends.
 
 - `xtask/`        `cargo dev` (alias in `.cargo/config.toml`): release-builds the app and
   opens it. No local server: the app uses the server saved in its Settings (the home

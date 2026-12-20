@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use anyhow::Context;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
@@ -17,6 +18,7 @@ use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use movie_match::cache::DiskCache;
 use movie_match::catalog::{today, CatalogOptions};
+use movie_match::dates::Date;
 use movie_match::fetch::Fetcher;
 use movie_match::filter::{self, ListFilter, ListSort, RatingGroup, RatingSort};
 use movie_match::import;
@@ -26,7 +28,7 @@ use movie_match::recommend::{self, Options, Ranking, Stage};
 use movie_match::resync::{self, Moved, RatingChange, Resync};
 use movie_match::scoring::{Basis, Breakdown, Explanation, Ranked};
 use movie_match::store::{SavedRatings, Store};
-use movie_match::tmdb::{parse_movie_id, MovieDetails, Region, TmdbClient};
+use movie_match::tmdb::{parse_movie_id, Discover, MovieDetails, Region, TmdbClient};
 use movie_match::watch::{trailer_search_url, watch_page_url, Trailer};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
@@ -50,6 +52,21 @@ const WORK_PER_MINUTE: u32 = 60;
 
 /// How often one person may have everything downloaded again.
 const REFRESH_EVERY: Duration = Duration::from_secs(10 * 60);
+
+/// How far back and ahead the films on the homepage go, in days.
+const IN_CINEMAS_DAYS: (i64, i64) = (28, 90);
+
+/// How many scored films the homepage shows, about as many as a visitor sees without scores.
+const SCORED_IN_CINEMAS: usize = 20;
+
+/// How long a visitor's films are kept, so any number of visitors costs TMDB a few requests a day.
+const IN_CINEMAS_MAX_AGE: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// How long to wait before asking again after TMDB couldn't say.
+const IN_CINEMAS_RETRY: Duration = Duration::from_secs(5 * 60);
+
+/// The longest a visitor waits for them.
+const IN_CINEMAS_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The website's settings, the same as the desktop app's where both have them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -160,6 +177,30 @@ pub struct Services {
     /// Downloads for the website alone, so clearing them can't touch anything else.
     cache_dir: Option<PathBuf>,
     rankings: Semaphore,
+    in_cinemas: tokio::sync::Mutex<InCinemas>,
+}
+
+/// The films in [`Services::in_cinemas`], and when to look for newer ones.
+#[derive(Default)]
+struct InCinemas {
+    films: Vec<CinemaFilm>,
+    next_look: Option<Instant>,
+}
+
+#[derive(Clone, Serialize)]
+pub(crate) struct CinemaFilm {
+    id: u64,
+    title: String,
+    release_date: String,
+    poster: String,
+    /// For whoever is signed in. Visitors have none.
+    score: Option<u8>,
+}
+
+/// The first and last release dates of [`IN_CINEMAS_DAYS`].
+fn in_cinemas_dates() -> (String, String) {
+    let day = |days| Date::from_unix_days(today() + days).to_string();
+    (day(-IN_CINEMAS_DAYS.0), day(IN_CINEMAS_DAYS.1))
 }
 
 impl Services {
@@ -174,7 +215,54 @@ impl Services {
             letterboxd,
             cache_dir,
             rankings: Semaphore::new(RANKINGS_AT_ONCE),
+            in_cinemas: tokio::sync::Mutex::default(),
         })
+    }
+
+    /// Popular films just out in cinemas or about to be, oldest first. The last ones found
+    /// if TMDB can't say, so maybe none. Visitors who ask at once share one request.
+    pub(crate) async fn in_cinemas(&self) -> Vec<CinemaFilm> {
+        let mut known = self.in_cinemas.lock().await;
+        if known.next_look.is_none_or(|at| at <= Instant::now()) {
+            let found = tokio::time::timeout(IN_CINEMAS_TIMEOUT, self.find_in_cinemas()).await;
+            let wait = match found.context("TMDB took too long").flatten() {
+                Ok(films) => {
+                    known.films = films;
+                    IN_CINEMAS_MAX_AGE
+                }
+                Err(err) => {
+                    eprintln!("warning: can't list films for the homepage: {err:#}");
+                    IN_CINEMAS_RETRY
+                }
+            };
+            known.next_look = Some(Instant::now() + wait);
+        }
+        known.films.clone()
+    }
+
+    async fn find_in_cinemas(&self) -> anyhow::Result<Vec<CinemaFilm>> {
+        let (from, to) = in_cinemas_dates();
+        // Without a country, the list fills up with films that never reach cinemas.
+        let query = Discover {
+            from: Some(&from),
+            to: Some(&to),
+            theatrical_in: Region::parse("US"),
+            ..Discover::default()
+        };
+        let found = self.client.discover(query, 1).await?.results.into_iter();
+        let mut films: Vec<_> = found
+            .filter_map(|film| {
+                Some(CinemaFilm {
+                    id: film.id,
+                    poster: film.poster_url("w342")?,
+                    title: film.title,
+                    release_date: film.release_date,
+                    score: None,
+                })
+            })
+            .collect();
+        films.sort_by(|a, b| a.release_date.cmp(&b.release_date));
+        Ok(films)
     }
 }
 
@@ -472,6 +560,7 @@ pub fn router<S: Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
         .route("/api/state", get(state))
         .route("/api/lists/{list}", get(list))
+        .route("/api/in-cinemas/scored", get(scored_in_cinemas))
         .route("/api/ratings", get(ratings))
         .merge(work)
         .layer(DefaultBodyLimit::max(MAX_UPLOAD))
@@ -709,6 +798,35 @@ async fn list(
             .collect(),
     })
     .into_response())
+}
+
+/// The best matches among films just out or about to be, oldest first. None until there's
+/// a ranking.
+async fn scored_in_cinemas(Extension(web): Extension<Arc<Web>>) -> Json<Vec<CinemaFilm>> {
+    let (from, to) = in_cinemas_dates();
+    let data = web.data();
+    let mut films: Vec<_> = data
+        .ranking
+        .iter()
+        .flat_map(|ranking| ranking.recent.iter().chain(&ranking.ranked))
+        .filter(|ranked| !data.not_interested.contains(&ranked.movie.id))
+        .filter(|ranked| {
+            (from.as_str()..=to.as_str()).contains(&ranked.movie.release_date.as_str())
+        })
+        .filter_map(|ranked| {
+            Some(CinemaFilm {
+                id: ranked.movie.id,
+                poster: ranked.movie.poster_url("w342")?,
+                title: ranked.movie.title.clone(),
+                release_date: ranked.movie.release_date.clone(),
+                score: Some(ranked.score),
+            })
+        })
+        .collect();
+    films.sort_by_key(|film| std::cmp::Reverse(film.score));
+    films.truncate(SCORED_IN_CINEMAS);
+    films.sort_by(|a, b| a.release_date.cmp(&b.release_date));
+    Json(films)
 }
 
 #[derive(Default, Deserialize)]
