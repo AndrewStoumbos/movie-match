@@ -150,11 +150,14 @@ README.md for the roadmap.
   text in as text (`h()`), never HTML. The address with no `#` is
   `homePage` for everyone; signed out, anything else is `signInPage`. A visitor's films come
   from `/api/in-cinemas` (`Services::in_cinemas`), which is open to anyone, so it asks TMDB
-  once every few hours however many visitors there are. With a ranking they come from
-  `/api/in-cinemas/scored`: the person's own lists, so every film has a score. Visitors can
+  once every few hours per country however many visitors there are. The country is
+  `Visitor::country` (Cloudflare's `CF-IPCountry` behind `--public-host`, else the browser's
+  language), with America for none or too few films (`Services::country_for`). With a ranking they come from
+  `/api/in-cinemas/scored`: the person's own lists, so every film has a score; the best,
+  plus the lowest few among widely seen films (`pick_in_cinemas`), to show lows too. Visitors can
   try it with a Letterboxd username (`/api/preview`, `Services::preview`): their recent
   feed is ranked like a library, one visitor at a time so members keep a turn, kept an
-  hour by username, and limited per address and site-wide only when it isn't kept. A new feature goes in the
+  hour by username and country, and limited per address and site-wide only when it isn't kept. A new feature goes in the
   library first, then both front ends.
 
 - `xtask/`        `cargo dev` (alias in `.cargo/config.toml`): release-builds the app and

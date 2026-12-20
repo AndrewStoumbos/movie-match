@@ -705,9 +705,12 @@ async fn account(State(site): State<Arc<Site>>, headers: HeaderMap) -> Json<Acco
     })
 }
 
-/// For the homepage, so for anyone.
-async fn in_cinemas(State(site): State<Arc<Site>>) -> Json<Vec<CinemaFilm>> {
-    Json(site.services.in_cinemas().await)
+/// For the homepage, so for anyone: films in their country's cinemas.
+async fn in_cinemas(
+    State(site): State<Arc<Site>>,
+    Extension(visitor): Extension<Visitor>,
+) -> Json<Vec<CinemaFilm>> {
+    Json(site.services.in_cinemas(visitor.country).await)
 }
 
 #[derive(Deserialize)]
@@ -726,7 +729,8 @@ async fn preview(
             "Type your Letterboxd username, or paste a link to your profile.",
         ));
     };
-    if let Some(found) = site.services.cached_preview(&username) {
+    let country = site.services.country_for(visitor.country).await;
+    if let Some(found) = site.services.cached_preview(&username, country) {
         return Ok(Json(found));
     }
     let slow_down = "You've tried a few names already. Try again in an hour.";
@@ -734,7 +738,7 @@ async fn preview(
     let busy =
         "Lots of people have tried Movie Match today. Try again tomorrow, or create an account.";
     limited(site.previews.allow(()), busy)?;
-    Ok(Json(site.services.preview(&username).await?))
+    Ok(Json(site.services.preview(&username, country).await?))
 }
 
 #[derive(Deserialize)]
