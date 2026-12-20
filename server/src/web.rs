@@ -56,6 +56,10 @@ const REFRESH_EVERY: Duration = Duration::from_secs(10 * 60);
 /// How far back and ahead the films on the homepage go, in days.
 const IN_CINEMAS_DAYS: (i64, i64) = (28, 90);
 
+/// The fewest votes for a film that's out to be shown to visitors. TMDB's popularity counts
+/// page views, so one nobody has seen can rank high by having nearly a big film's title.
+const OUT_NOW_MIN_VOTES: u32 = 10;
+
 /// How many scored films the homepage shows, about as many as a visitor sees without scores.
 const SCORED_IN_CINEMAS: usize = 20;
 
@@ -250,7 +254,11 @@ impl Services {
             ..Discover::default()
         };
         let found = self.client.discover(query, 1).await?.results.into_iter();
+        let today = Date::from_unix_days(today()).to_string();
         let mut films: Vec<_> = found
+            .filter(|film| {
+                film.release_date > today || film.vote_count.unwrap_or(0) >= OUT_NOW_MIN_VOTES
+            })
             .filter_map(|film| {
                 Some(CinemaFilm {
                     id: film.id,

@@ -434,7 +434,7 @@ function firstImport() {
       ", export your data, and choose the ratings.csv inside.",
     ),
     soft("Coming from the desktop app? Choose its ratings.json instead, which keeps the matches you've fixed."),
-    h("div", { class: "row" }, button("Import ratings…", chooseFile, { class: "main" })),
+    h("div", { class: "row" }, button("Import ratings…", chooseFile)),
   );
 }
 
@@ -447,7 +447,7 @@ function searchPage(id) {
   const film = h("div", { class: "stack" });
   const both = h("div", { class: "searching" }, results, film);
   const input = h("input", { type: "search", placeholder: "e.g. Dune", "aria-label": "Film title", value: searching.text });
-  const go = h("button", { class: "main" }, "Search");
+  const go = h("button", {}, "Search");
   const form = h(
     "form",
     {
@@ -786,7 +786,7 @@ function ratingsPage() {
           },
         },
         input,
-        h("button", { class: "small main" }, "Save"),
+        h("button", { class: "small" }, "Save"),
         row.tmdb_id &&
           button("Clear", () => save(null), {
             class: "small",
@@ -994,9 +994,9 @@ function inCinemas() {
 
 /** The homepage: the same for everyone, except that whoever is signed in has their scores and their own buttons. */
 function homePage() {
-  const go = (text, hash, attrs) => button(text, () => (location.hash = hash), attrs);
+  const go = (text, hash) => button(text, () => (location.hash = hash));
   const first = () =>
-    me ? go("See your upcoming list", "#upcoming", { class: "main" }) : go("Create an account", "#sign-up", { class: "main" });
+    me ? go("See your upcoming list", "#upcoming") : go("Create an account", "#sign-up");
   const second = () => (me ? go("Recent releases", "#recent") : go("Sign in", "#sign-in"));
   const opening = h("div");
   const end = h("div", { class: "row" });
@@ -1073,7 +1073,7 @@ const newPasswordField = (label = "Password") =>
 /** A form that runs `send` once at a time and shows what goes wrong under its fields. */
 function accountForm(fields, text, send, extra) {
   const wrong = h("p", { class: "error", role: "alert", hidden: true });
-  const go = h("button", { class: "main" }, text);
+  const go = h("button", {}, text);
   return h(
     "form",
     {
@@ -1438,7 +1438,7 @@ function settingsPage() {
         20,
       ),
     ),
-    h("div", { class: "row" }, h("button", { class: "main" }, "Save settings")),
+    h("div", { class: "row" }, h("button", {}, "Save settings")),
   );
   return {
     node: h(

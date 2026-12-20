@@ -185,7 +185,8 @@ header::after,
     animation: flow 12s linear infinite;
   }
 
-  button.main {
+  /* Not the small ones: there's one for every rating, too many to keep redrawing. */
+  button:not(.small) {
     animation: flow-edge 12s linear infinite;
   }
 
@@ -343,35 +344,25 @@ input:not([type="checkbox"]) {
   border-radius: 6px;
 }
 
+/* Edged with the logo's rainbow. */
 button {
+  --fill: color-mix(in srgb, var(--indigo) 28%, var(--ticket));
   flex-shrink: 0;
+  background:
+    linear-gradient(var(--fill), var(--fill)) padding-box,
+    var(--rainbow) 0 0 / 200% 100% border-box;
+  border: 2px solid transparent;
   white-space: nowrap;
   cursor: pointer;
 }
 
 button:hover:not(:disabled) {
-  border-color: var(--accent);
+  --fill: color-mix(in srgb, var(--indigo) 42%, var(--ticket));
 }
 
 button:disabled {
   opacity: 0.55;
   cursor: default;
-}
-
-/* Like the logo: black, edged with the rainbow. */
-button.main {
-  padding-inline: 1rem;
-  background:
-    linear-gradient(#000, #000) padding-box,
-    var(--rainbow) 0 0 / 200% 100% border-box;
-  border: 2px solid transparent;
-  color: #fff;
-}
-
-button.main:hover:not(:disabled) {
-  border-color: transparent;
-  text-decoration: underline;
-  text-underline-offset: 0.2em;
 }
 
 button.small {
