@@ -4,6 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="dark light" />
+    <meta name="description" content="Upcoming films, ranked for your taste. Movie Match learns from the films you've rated, scores new releases out of 100 for you, and tells you why." />
     <title>Movie Match</title>
     <link rel="icon" href="/icon.png" />
     <link rel="apple-touch-icon" href="/icon.png" />
@@ -11,9 +12,32 @@
     <script src="/app.js" defer></script>
   </head>
   <body>
-    <a class="skip" href="#main">Skip to the films</a>
+    <a class="skip" href="#main">Skip to the page</a>
     <header>
-      <a class="brand" href="#upcoming"><img src="/icon.png" alt="" width="28" height="28" />Movie Match</a>
+      <a class="brand" href="#" title="Home">
+        <!-- The icon from app/assets/make-icon.ps1, whose rainbow slides behind letter-shaped holes. -->
+        <svg class="logo" viewBox="0 0 256 256" width="32" height="32" aria-hidden="true">
+          <linearGradient id="rainbow" gradientUnits="userSpaceOnUse" x1="45" y1="55" x2="235" y2="222" spreadMethod="repeat">
+            <stop offset="0" stop-color="#ff3b30" />
+            <stop offset="0.143" stop-color="#ff9500" />
+            <stop offset="0.286" stop-color="#ffd60a" />
+            <stop offset="0.429" stop-color="#34c759" />
+            <stop offset="0.571" stop-color="#0a84ff" />
+            <stop offset="0.714" stop-color="#5e5ce6" />
+            <stop offset="0.857" stop-color="#bf5af2" />
+            <stop offset="1" stop-color="#ff3b30" />
+          </linearGradient>
+          <mask id="letters" maskUnits="userSpaceOnUse" width="256" height="256">
+            <path d="M45 117V84.5a29.5 29.5 0 0 1 59 0V117m0 0V84.5a29.5 29.5 0 0 1 59 0V117M93 201V168.5a29.5 29.5 0 0 1 59 0V201m0 0V168.5a29.5 29.5 0 0 1 59 0V201" fill="none" stroke="#fff" stroke-width="19" stroke-linecap="round" stroke-linejoin="round" />
+          </mask>
+          <rect x="1.5" y="1.5" width="253" height="253" rx="46" fill="#fff" stroke="#181818" stroke-width="3" />
+          <rect x="21" y="21" width="214" height="214" rx="30" />
+          <g mask="url(#letters)">
+            <rect x="-200" y="-180" width="660" height="620" fill="url(#rainbow)" />
+          </g>
+        </svg>
+        Movie Match</a
+      >
       <nav aria-label="Pages" hidden>
         <a href="#upcoming">Upcoming</a>
         <a href="#recent">Recent</a>

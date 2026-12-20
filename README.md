@@ -37,6 +37,8 @@ TMDB matches along. To reach it from other devices, see
 
 - It ranks your lists again every day, and picks up new Letterboxd ratings if you add
   your username under Settings.
+- The homepage shows what Movie Match does, with films just out or coming soon. Visitors
+  see ones in US cinemas, and once you're signed in they're your best matches, scored.
 - Everyone who makes an account has their own ratings, settings and lists. Anyone who can
   open the site can make one, up to `--max-accounts` (100).
 - The **first account is the owner's**, so it needs a setup code from the server's log (in

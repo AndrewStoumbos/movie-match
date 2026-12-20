@@ -17,6 +17,16 @@ pub struct Movie {
     pub title: String,
     #[serde(default)]
     pub release_date: String,
+    /// Path of the poster image; see [`Movie::poster_url`].
+    #[serde(default)]
+    pub poster_path: Option<String>,
+}
+
+impl Movie {
+    /// Full URL of the poster at a TMDB size such as `"w342"`, if the movie has one.
+    pub fn poster_url(&self, size: &str) -> Option<String> {
+        poster_url(self.poster_path.as_deref(), size)
+    }
 }
 
 /// Full details for one movie, from `/movie/{id}?append_to_response=keywords,credits`.
@@ -48,6 +58,11 @@ pub struct MovieDetails {
 /// Base address of TMDB's image server.
 const IMAGE_BASE_URL: &str = "https://image.tmdb.org/t/p";
 
+fn poster_url(path: Option<&str>, size: &str) -> Option<String> {
+    path.filter(|path| !path.is_empty())
+        .map(|path| format!("{IMAGE_BASE_URL}/{size}{path}"))
+}
+
 impl MovieDetails {
     /// TMDB users' average rating (0 to 10), if anyone has voted.
     pub fn audience_rating(&self) -> Option<f32> {
@@ -59,10 +74,7 @@ impl MovieDetails {
 
     /// Full URL of the poster at a TMDB size such as `"w185"`, if the movie has one.
     pub fn poster_url(&self, size: &str) -> Option<String> {
-        self.poster_path
-            .as_deref()
-            .filter(|path| !path.is_empty())
-            .map(|path| format!("{IMAGE_BASE_URL}/{size}{path}"))
+        poster_url(self.poster_path.as_deref(), size)
     }
 
     /// Crew members credited with `job` (e.g. "Director"), in credit order.

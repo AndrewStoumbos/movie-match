@@ -303,6 +303,83 @@ async fn a_failed_ranking_is_tried_again_at_the_next_check() {
     assert!(asked.load(Ordering::SeqCst) > before);
 }
 
+/// A site whose TMDB gives `answer` to every list, and how often it was asked.
+async fn site_listing(name: &str, status: StatusCode, answer: Value) -> (Site, Arc<AtomicUsize>) {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&asked);
+    let tmdb = serve(Router::new().fallback(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+        let answer = answer.clone();
+        async move { (status, axum::Json(answer)) }
+    }))
+    .await;
+    (Site::with_tmdb(name, tmdb).await, asked)
+}
+
+#[tokio::test]
+async fn visitors_see_films_in_cinemas_from_a_single_lookup() {
+    let films = json!({ "page": 1, "total_pages": 1, "results": [
+        { "id": 1, "title": "Later", "release_date": "2030-02-01", "poster_path": "/b.jpg" },
+        { "id": 2, "title": "No poster", "release_date": "2030-01-15", "poster_path": null },
+        { "id": 3, "title": "Sooner", "release_date": "2030-01-01", "poster_path": "/a.jpg" },
+    ] });
+    let (site, asked) = site_listing("soon", StatusCode::OK, films).await;
+
+    let visit = || site.get_as("", "in-cinemas");
+    let (first, second, third) = tokio::join!(visit(), visit(), visit());
+
+    let expected = json!([
+        { "id": 3, "title": "Sooner", "release_date": "2030-01-01", "poster": "https://image.tmdb.org/t/p/w342/a.jpg", "score": null },
+        { "id": 1, "title": "Later", "release_date": "2030-02-01", "poster": "https://image.tmdb.org/t/p/w342/b.jpg", "score": null },
+    ]);
+    assert_eq!(first, (StatusCode::OK, expected));
+    assert_eq!(second, first);
+    assert_eq!(third, first);
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn the_homepage_scores_the_films_for_whoever_is_signed_in() {
+    let site = Site::new("scored").await;
+    let path = "in-cinemas/scored";
+    assert_eq!(
+        site.get_as("", path).await.0,
+        StatusCode::UNAUTHORIZED,
+        "visitors have no scores"
+    );
+    assert_eq!(site.get(path).await, (StatusCode::OK, json!([])));
+    site.import(CSV).await;
+    site.settled().await;
+
+    let (_, films) = site.get(path).await;
+    let titles = |films: &Value| -> Vec<String> {
+        let films = films.as_array().expect("films").iter();
+        films.map(|film| film["title"].to_string()).collect()
+    };
+    assert_eq!(
+        titles(&films),
+        ["\"Just Out\"", "\"Soon a Drama\"", "\"Soon a Comedy\""]
+    );
+    let upcoming = site.get("lists/upcoming").await.1;
+    assert_eq!(films[1]["score"], upcoming["films"][0]["score"]);
+
+    site.post("interest", r#"{"id":10,"interested":false}"#)
+        .await;
+    let (_, films) = site.get(path).await;
+    assert_eq!(titles(&films), ["\"Just Out\"", "\"Soon a Comedy\""]);
+}
+
+#[tokio::test]
+async fn visitors_dont_set_off_lookups_while_tmdb_is_failing() {
+    let down = StatusCode::INTERNAL_SERVER_ERROR;
+    let (site, asked) = site_listing("soon-down", down, Value::Null).await;
+    let nothing = (StatusCode::OK, json!([]));
+    assert_eq!(site.get_as("", "in-cinemas").await, nothing);
+    let after_one = asked.load(Ordering::SeqCst);
+    assert_eq!(site.get_as("", "in-cinemas").await, nothing);
+    assert_eq!(asked.load(Ordering::SeqCst), after_one);
+}
+
 #[tokio::test]
 async fn a_website_pointing_its_domain_here_is_refused() {
     let site = Site::new("rebinding").await;

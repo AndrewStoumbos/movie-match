@@ -6,8 +6,18 @@
   --ink: #211a27;
   --soft: #675d70;
   --line: #d9d0e0;
-  --velvet: #a8223f;
-  --velvet-ink: #ffffff;
+  /* The logo's colours, each dark enough here to read as text. */
+  --red: #c9271d;
+  --orange: #a84f00;
+  --yellow: #806000;
+  --green: #1c7a38;
+  --blue: #0a63c9;
+  --indigo: #504ed0;
+  --violet: #8f35c2;
+  --accent: var(--violet);
+  --accent-ink: #ffffff;
+  /* The same colours as bright as the logo's, ending where they start so they can go round. */
+  --rainbow: linear-gradient(90deg, #ff3b30, #ff9500, #ffd60a, #34c759, #0a84ff, #5e5ce6, #bf5af2, #ff3b30);
   --good: #23784a;
   --fair: #8d6212;
   --low: #6b6473;
@@ -24,14 +34,46 @@
     --ink: #f2edf5;
     --soft: #b0a5b9;
     --line: #43384c;
-    --velvet: #f07a8f;
-    --velvet-ink: #1d0a10;
+    --red: #ff7a70;
+    --orange: #ffa53d;
+    --yellow: #ffd60a;
+    --green: #4fd675;
+    --blue: #5eafff;
+    --indigo: #a09ffa;
+    --violet: #d18ff8;
+    --accent-ink: #17121b;
     --good: #2e8f5a;
     --fair: #a3741d;
     --low: #6f6778;
     --up: #74cf98;
     --down: #f08f80;
   }
+}
+
+/* Each page has its own colour from the rainbow, and so does its link at the top. */
+[data-tab="upcoming"],
+nav a[href="#upcoming"] {
+  --accent: var(--red);
+}
+
+[data-tab="recent"],
+nav a[href="#recent"] {
+  --accent: var(--orange);
+}
+
+[data-tab="search"],
+nav a[href="#search"] {
+  --accent: var(--green);
+}
+
+[data-tab="ratings"],
+nav a[href="#ratings"] {
+  --accent: var(--blue);
+}
+
+[data-tab="settings"],
+nav a[href="#settings"] {
+  --accent: var(--violet);
 }
 
 * {
@@ -73,12 +115,12 @@ h3 {
 }
 
 a {
-  color: var(--velvet);
+  color: var(--accent);
   text-underline-offset: 0.15em;
 }
 
 :focus-visible {
-  outline: 3px solid var(--velvet);
+  outline: 3px solid var(--accent);
   outline-offset: 2px;
   border-radius: 4px;
 }
@@ -124,7 +166,53 @@ header {
   gap: 0.25rem 1.5rem;
   padding: 0.5rem max(1rem, calc((100vw - 64rem) / 2));
   background: var(--page);
-  border-bottom: 1px solid var(--line);
+  border-bottom: 3px solid transparent;
+}
+
+/* The line under the header, and the one under the landing page's headline. */
+header::after,
+.opening em::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -3px;
+  height: 3px;
+  background: var(--rainbow) 0 0 / 200% 100%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  header::after,
+  .opening em::after {
+    animation: flow 12s linear infinite;
+  }
+
+  button.main {
+    animation: flow-edge 12s linear infinite;
+  }
+
+  .logo g rect {
+    animation: flow-logo 12s linear infinite;
+  }
+}
+
+@keyframes flow {
+  to {
+    background-position: 200% 0;
+  }
+}
+
+@keyframes flow-edge {
+  to {
+    background-position:
+      0 0,
+      200% 0;
+  }
+}
+
+/* By the whole length of its gradient. */
+@keyframes flow-logo {
+  to {
+    transform: translate(190px, 167px);
+  }
 }
 
 .brand {
@@ -151,12 +239,12 @@ nav a {
 }
 
 nav a:hover {
-  color: var(--ink);
+  color: var(--accent);
 }
 
 nav a[aria-current] {
-  background: var(--velvet);
-  color: var(--velvet-ink);
+  background: var(--accent);
+  color: var(--accent-ink);
 }
 
 .narrow {
@@ -177,7 +265,7 @@ nav a[aria-current] {
   height: 0.8em;
   margin-right: 0.5em;
   border: 2px solid var(--line);
-  border-top-color: var(--velvet);
+  border-top-color: var(--accent);
   border-radius: 50%;
   vertical-align: -0.1em;
   animation: turn 0.9s linear infinite;
@@ -214,7 +302,7 @@ footer,
   max-width: 62rem;
   background: var(--ticket);
   border: 1px solid var(--line);
-  border-left: 4px solid var(--velvet);
+  border-left: 4px solid var(--accent);
   border-radius: 6px;
 }
 
@@ -262,7 +350,7 @@ button {
 }
 
 button:hover:not(:disabled) {
-  border-color: var(--velvet);
+  border-color: var(--accent);
 }
 
 button:disabled {
@@ -270,10 +358,20 @@ button:disabled {
   cursor: default;
 }
 
+/* Like the logo: black, edged with the rainbow. */
 button.main {
-  background: var(--velvet);
-  border-color: var(--velvet);
-  color: var(--velvet-ink);
+  padding-inline: 1rem;
+  background:
+    linear-gradient(#000, #000) padding-box,
+    var(--rainbow) 0 0 / 200% 100% border-box;
+  border: 2px solid transparent;
+  color: #fff;
+}
+
+button.main:hover:not(:disabled) {
+  border-color: transparent;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
 }
 
 button.small {
@@ -285,7 +383,7 @@ button.small {
 input[type="checkbox"] {
   width: 1.15rem;
   height: 1.15rem;
-  accent-color: var(--velvet);
+  accent-color: var(--accent);
 }
 
 input[type="number"] {
@@ -343,6 +441,35 @@ summary {
   overflow: hidden;
 }
 
+/* A list of them runs through the rainbow. */
+.tickets > :nth-child(7n + 1) {
+  --accent: var(--red);
+}
+
+.tickets > :nth-child(7n + 2) {
+  --accent: var(--orange);
+}
+
+.tickets > :nth-child(7n + 3) {
+  --accent: var(--yellow);
+}
+
+.tickets > :nth-child(7n + 4) {
+  --accent: var(--green);
+}
+
+.tickets > :nth-child(7n + 5) {
+  --accent: var(--blue);
+}
+
+.tickets > :nth-child(7n + 6) {
+  --accent: var(--indigo);
+}
+
+.tickets > :nth-child(7n + 7) {
+  --accent: var(--violet);
+}
+
 /* The notches at either end of the perforation. */
 .ticket::before,
 .ticket::after {
@@ -372,10 +499,15 @@ summary {
   gap: 0.15rem;
   margin: -0.9rem 0;
   padding: 1rem 0.25rem;
-  border-left: 2px dashed var(--line);
+  border-left: 2px dashed var(--accent);
   color: var(--soft);
   font-size: 0.8rem;
   text-align: center;
+}
+
+.stub span {
+  color: var(--accent);
+  font-weight: 600;
 }
 
 .score {
@@ -473,7 +605,7 @@ summary {
 .share svg {
   width: 100%;
   height: 100%;
-  fill: var(--velvet);
+  fill: var(--accent);
 }
 
 .searching {
@@ -507,7 +639,7 @@ summary {
 
 .results a[aria-current] {
   background: var(--ticket);
-  box-shadow: inset 3px 0 var(--velvet);
+  box-shadow: inset 3px 0 var(--accent);
 }
 
 /* My ratings */
@@ -547,6 +679,219 @@ summary {
   justify-self: start;
 }
 
+/* Landing page */
+
+.landing {
+  display: grid;
+  gap: 3.5rem;
+  padding: 2rem 0 1rem;
+}
+
+.opening {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: end;
+  gap: 1.25rem 3.5rem;
+}
+
+.opening h1 {
+  font-size: clamp(2.4rem, 6vw, 3.75rem);
+  line-height: 1.02;
+}
+
+.opening em {
+  position: relative;
+  display: inline-block;
+  font-style: normal;
+}
+
+.opening em::after {
+  inset: auto 0 -0.16em;
+  height: 0.13em;
+  border-radius: 1em;
+}
+
+.opening p {
+  max-width: 30rem;
+  font-size: 1.15rem;
+}
+
+/* Tickets stood on end: the poster, then the stub waiting for a score. */
+.strip {
+  --gap: 1rem;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  /* It goes round, so a scrollbar would jump. */
+  scrollbar-width: none;
+}
+
+.strip ol {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 10.25rem;
+  gap: var(--gap);
+  width: max-content;
+  padding: 0;
+  list-style: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .gliding .strip ol {
+    animation: glide linear infinite;
+  }
+}
+
+.gliding:is(:hover, :focus-within) .strip ol {
+  animation-play-state: paused;
+}
+
+/* By one of the two sets of films: half the width, and half the gap between them. */
+@keyframes glide {
+  to {
+    transform: translateX(calc(-50% - var(--gap) / 2));
+  }
+}
+
+.row > .arrows {
+  display: flex;
+  margin-left: auto;
+}
+
+.strip li {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  background: var(--ticket);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+/* A scored one opens its film. */
+.strip a {
+  display: grid;
+  grid-row: 1 / -1;
+  grid-template-rows: auto 1fr;
+  color: inherit;
+  text-decoration: none;
+}
+
+.strip a:hover h3 {
+  text-decoration: underline;
+}
+
+.strip a:focus-visible {
+  outline-offset: -3px;
+}
+
+.strip .poster {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 0;
+}
+
+.torn {
+  position: relative;
+  display: grid;
+  align-content: start;
+  justify-items: center;
+  gap: 0.35rem;
+  padding: 0.9rem 0.5rem;
+  border-top: 2px dashed var(--accent);
+  font-size: 0.8rem;
+  text-align: center;
+}
+
+/* The notches at either end of the tear. */
+.torn::before,
+.torn::after {
+  content: "";
+  position: absolute;
+  top: -0.6rem;
+  width: 1.1rem;
+  height: 1.1rem;
+  background: var(--page);
+  border: 1px solid var(--line);
+  border-radius: 50%;
+}
+
+.torn::before {
+  left: -0.65rem;
+}
+
+.torn::after {
+  right: -0.65rem;
+}
+
+.torn h3 {
+  font: 600 1rem/1.25 var(--ticket-type);
+}
+
+.score.unknown {
+  background: none;
+  box-shadow: inset 0 0 0 2px var(--accent);
+  color: var(--accent);
+}
+
+/* One long ticket, torn off a step at a time. */
+.steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+  background: var(--ticket);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.steps li {
+  display: grid;
+  align-content: start;
+  gap: 0.4rem;
+  padding: 1.5rem;
+  counter-increment: step;
+}
+
+.steps li + li {
+  border-left: 2px dashed var(--line);
+}
+
+.steps li:nth-child(1),
+.facts li:nth-child(1) {
+  --accent: var(--red);
+}
+
+.steps li:nth-child(2) {
+  --accent: var(--orange);
+}
+
+.steps li:nth-child(3),
+.facts li:nth-child(2) {
+  --accent: var(--green);
+}
+
+.facts li:nth-child(3) {
+  --accent: var(--blue);
+}
+
+.facts h3 {
+  color: var(--accent);
+}
+
+.steps h2::before {
+  content: counter(step) ". ";
+  color: var(--accent);
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.5rem 3.5rem;
+  padding: 0;
+  list-style: none;
+}
+
 /* Accounts */
 
 .signing {
@@ -579,7 +924,7 @@ details[open] > summary {
 }
 
 .dropping main {
-  outline: 3px dashed var(--velvet);
+  outline: 3px dashed var(--accent);
   outline-offset: -0.5rem;
 }
 
@@ -661,7 +1006,31 @@ details[open] > summary {
   .ticket .details > :nth-child(3) {
     margin: 0.35rem -0.75rem 0;
     padding: 0.75rem 0.75rem 0;
+    border-top: 2px dashed var(--accent);
+  }
+
+  .landing {
+    gap: 2.5rem;
+    padding-top: 0.75rem;
+  }
+
+  .opening,
+  .steps,
+  .facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .strip {
+    --gap: 0.75rem;
+  }
+
+  .strip ol {
+    grid-auto-columns: 8.5rem;
+  }
+
+  .steps li + li {
     border-top: 2px dashed var(--line);
+    border-left: 0;
   }
 
   .score {

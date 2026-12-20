@@ -888,6 +888,167 @@ function resyncPanel({ summary, changes, upcoming, recent, waiting }) {
   );
 }
 
+// ---- Landing page --------------------------------------------------------------------------
+
+/** How long the gliding strip takes to pass one film, in seconds. */
+const GLIDE = 6;
+
+/** The logo's colours, as style.css names them. */
+const RAINBOW = ["red", "orange", "yellow", "green", "blue", "indigo", "violet"];
+
+/**
+ * A strip of films just out and coming soon, with their scores, or question marks for anyone without a ranking yet.
+ * It glides along by itself until they take over, round and round. Hidden if there are no films.
+ */
+function inCinemas() {
+  const now = new Date();
+  const today = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
+  const card = (film, i) => {
+    const scored = film?.score != null;
+    const parts = [
+      film
+        ? h("img", { class: "poster", src: film.poster, alt: "", width: 342, height: 513 })
+        : h("div", { class: "poster" }),
+      h(
+        "div",
+        { class: "torn" },
+        scored ? score(film.score) : h("span", { class: "score unknown" }, "?"),
+        h("h3", {}, film ? film.title : "\u00a0"),
+        film && soft(film.release_date <= today ? "Out now" : released(film)),
+      ),
+    ];
+    const ticket = h("li", {}, scored ? h("a", { href: `#film/${film.id}`, draggable: "false" }, parts) : parts);
+    ticket.style.setProperty("--accent", `var(--${RAINBOW[i % RAINBOW.length]})`);
+    return ticket;
+  };
+  // Holds the space while they load, so the page doesn't jump.
+  const films = h("ol", { "aria-busy": "true" }, Array.from({ length: 6 }, (_, i) => card(null, i)));
+  const strip = h("div", { class: "strip" }, films);
+
+  // The films are there twice, so that going back by one set's width can't be seen.
+  let count = 0;
+  const apart = (a, b) => (films.children[b]?.offsetLeft ?? 0) - films.children[a].offsetLeft;
+
+  /** Leaves the strip where it has glided to, for the visitor to scroll. */
+  function stop() {
+    if (!section.classList.contains("gliding")) return;
+    const at = strip.getBoundingClientRect().left - films.getBoundingClientRect().left;
+    section.classList.remove("gliding");
+    strip.scrollLeft = at;
+  }
+
+  /** Moves by most of what's showing, `way` being 1 for later films and -1 for earlier ones. */
+  function turn(way) {
+    stop();
+    const step = apart(0, 1);
+    const far = step * Math.max(1, Math.floor(strip.clientWidth / step) - 1);
+    const round = apart(0, count);
+    if (way > 0 && strip.scrollLeft >= round) strip.scrollLeft -= round;
+    if (way < 0 && strip.scrollLeft < far) strip.scrollLeft += round;
+    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    strip.scrollBy({ left: way * far, behavior: still ? "auto" : "smooth" });
+  }
+
+  const arrow = (text, label, way) => button(text, () => turn(way), { class: "small", "aria-label": label });
+  const arrows = h("div", { class: "row arrows" }, arrow("←", "Earlier films", -1), arrow("→", "Later films", 1));
+  const heading = h("h2");
+  const about = soft();
+  const section = h("section", { class: "stack" }, h("div", { class: "row" }, heading, arrows), strip, about);
+  for (const taken of ["pointerdown", "focusin"]) strip.addEventListener(taken, stop);
+  // Not for scrolling down the page past it.
+  strip.addEventListener("wheel", (event) => (event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) && stop(), {
+    passive: true,
+  });
+  const load = latest(async (current) => {
+    const ranked = Boolean(state?.ranking);
+    heading.textContent = ranked
+      ? "Out now and coming soon, scored for you"
+      : "Out now and coming soon. Which ones are for you?";
+    about.textContent = ranked
+      ? `Your best matches, scored out of 100 from your ${plural(state.ratings.total, "rating")}. Choose one to see why.`
+      : state?.ratings
+        ? "Once your films are ranked, each question mark becomes your own score."
+        : "Add your ratings, and each question mark becomes your own score.";
+    // The page is fine without them.
+    const found = await api(ranked ? "in-cinemas/scored" : "in-cinemas").catch(() => []);
+    if (!current()) return;
+    section.hidden = found.length === 0;
+    section.classList.remove("gliding");
+    films.removeAttribute("aria-busy");
+    films.replaceChildren(...found.map(card));
+    strip.scrollLeft = 0;
+    arrows.hidden = strip.scrollWidth <= strip.clientWidth;
+    if (arrows.hidden) return;
+    const again = found.map(card);
+    for (const copy of again) {
+      copy.setAttribute("aria-hidden", "true");
+      copy.querySelector("a")?.setAttribute("tabindex", "-1");
+    }
+    count = found.length;
+    films.append(...again);
+    films.style.animationDuration = `${count * GLIDE}s`;
+    section.classList.add("gliding");
+  });
+  return { node: section, load };
+}
+
+/** The homepage: the same for everyone, except that whoever is signed in has their scores and their own buttons. */
+function homePage() {
+  const go = (text, hash, attrs) => button(text, () => (location.hash = hash), attrs);
+  const first = () =>
+    me ? go("See your upcoming list", "#upcoming", { class: "main" }) : go("Create an account", "#sign-up", { class: "main" });
+  const second = () => (me ? go("Recent releases", "#recent") : go("Sign in", "#sign-in"));
+  const opening = h("div");
+  const end = h("div", { class: "row" });
+  const strip = inCinemas();
+  const step = (title, text) => h("li", {}, h("h2", {}, title), h("p", {}, text));
+  const fact = (title, text) => h("li", {}, h("h3", {}, title), soft(text));
+  const node = h(
+    "div",
+    { class: "landing" },
+    h(
+      "section",
+      { class: "opening" },
+      h("h1", {}, "Upcoming films, ranked for ", h("em", {}, "your taste")),
+      h(
+        "div",
+        { class: "stack" },
+        h(
+          "p",
+          {},
+          "Movie Match learns from the films you've rated. It scores new and upcoming releases out of 100 for you, " +
+            "and tells you why.",
+        ),
+        opening,
+      ),
+    ),
+    strip.node,
+    h(
+      "ol",
+      { class: "steps" },
+      step("Bring your ratings", "Export your data from Letterboxd and import its ratings.csv. It takes a couple of minutes."),
+      step("Get your lists", "Films coming out and films just released, with the ones you're likeliest to enjoy first."),
+      step("See why", "Each score comes with its reasons: films you've rated that it's like, its cast and crew, and its audience."),
+    ),
+    h(
+      "ul",
+      { class: "facts" },
+      fact("Keeps up with you", "Add your Letterboxd username, and new ratings are picked up every day."),
+      fact("Scores any film", "Look up an older film to see how much you'd probably like it."),
+      fact("Trailers and where to watch", "See which services have a film in your country."),
+      fact("Yours to delete", "Your account, ratings and settings can be deleted for good at any time."),
+    ),
+    end,
+  );
+  const load = () => {
+    const unrated = me && !state.ratings;
+    opening.replaceChildren(unrated ? firstImport() : h("div", { class: "row" }, first(), second()));
+    end.replaceChildren(...(unrated ? [] : [first()]));
+    strip.load();
+  };
+  return { node, load };
+}
+
 // ---- Accounts ------------------------------------------------------------------------------
 
 /** Who is signed in: `{ id, name, owner, email, codes }`, `codes` if signing in takes one by email. */
@@ -971,13 +1132,14 @@ function codeForm(sent, { text, resend, done, isReset, back }) {
   return accountForm([codeRow, isReset && passwordRow], text, send, [button("Send another", again), back]);
 }
 
-function signInPage({ first, codes }) {
+/** Signing in, or up if `isNew`. The first account is always a new one. */
+function signInPage({ first, codes }, isNew) {
   const page = h("div");
   function put(...panel) {
     page.replaceChildren(h("div", { class: "panel stack signing" }, ...panel));
     page.querySelector("input").focus();
   }
-  const back = () => button("Back", () => draw(first));
+  const back = () => button("Back", () => draw());
 
   /** Shows what's left of signing in after `path` was sent `body`, which `sent` answered. */
   function next(path, body, sent) {
@@ -1026,7 +1188,7 @@ function signInPage({ first, codes }) {
     );
   }
 
-  function draw(isNew) {
+  function draw() {
     const [nameRow, name] = nameField();
     const [emailRow, email] = emailField("Email address", "You'll get a code there when you sign in.");
     const asksEmail = isNew && codes;
@@ -1048,7 +1210,8 @@ function signInPage({ first, codes }) {
       next(path, body, await api(path, { method: "POST", body }));
     };
     const other =
-      !first && button(isNew ? "I have an account" : "Create an account", () => draw(!isNew));
+      !first &&
+      button(isNew ? "I have an account" : "Create an account", () => (location.hash = isNew ? "#sign-in" : "#sign-up"));
     put(
       h("h1", {}, first ? "Set up Movie Match" : isNew ? "Create an account" : "Sign in to Movie Match"),
       soft(
@@ -1069,7 +1232,7 @@ function signInPage({ first, codes }) {
           : soft("Forgot your password? The owner of this site can send you a link to choose a new one.")),
     );
   }
-  draw(first);
+  draw();
   return page;
 }
 
@@ -1079,7 +1242,7 @@ function resetPage(code) {
   const [row, password] = newPasswordField("New password");
   const send = async () => {
     const { message } = await api("reset", { method: "POST", body: { code, password: password.value } });
-    history.replaceState(null, "", "/");
+    history.replaceState(null, "", "/#sign-in");
     await start();
     notify(message);
   };
@@ -1412,6 +1575,7 @@ async function refresh() {
 }
 
 const TABS = {
+  home: "Home",
   upcoming: "Upcoming",
   recent: "Recent",
   search: "Search any movie",
@@ -1422,16 +1586,18 @@ const TABS = {
 function show() {
   if (!state) return;
   const [name, id] = location.hash.slice(1).split("/");
-  const tab = name === "film" ? "search" : Object.hasOwn(TABS, name) ? name : "upcoming";
+  const tab = name === "film" ? "search" : Object.hasOwn(TABS, name) ? name : "home";
   for (const anchor of document.querySelectorAll("nav a")) {
     if (anchor.hash === `#${tab}`) anchor.setAttribute("aria-current", "page");
     else anchor.removeAttribute("aria-current");
   }
+  document.body.dataset.tab = tab;
   if (tab === "search") page = searchPage(name === "film" ? Number(id) : null);
   else if (tab === "ratings") page = ratingsPage();
   else if (tab === "settings") page = settingsPage();
+  else if (tab === "home") page = homePage();
   else page = listPage(tab);
-  page.steps = tab !== "search" && tab !== "settings";
+  page.steps = ["upcoming", "recent", "ratings"].includes(tab);
   document.title = `${TABS[tab]} · Movie Match`;
   main.replaceChildren(page.node);
   page.load();
@@ -1457,10 +1623,18 @@ async function start() {
     const code = resetCode();
     me = code || !answer.account ? null : { ...answer.account, email: answer.email, codes: answer.codes };
     document.querySelector("nav").hidden = !me;
+    if (me) return await refresh();
+    delete document.body.dataset.tab;
+    // Anyone after a certain page has an account already.
     if (code) main.replaceChildren(resetPage(code));
-    else if (!me) main.replaceChildren(signInPage(answer));
-    else await refresh();
-    if (!me) main.querySelector("input")?.focus();
+    else if (answer.first) main.replaceChildren(signInPage(answer, true));
+    else if (!location.hash) {
+      const home = homePage();
+      main.replaceChildren(home.node);
+      home.load();
+    } else main.replaceChildren(signInPage(answer, location.hash === "#sign-up"));
+    scrollTo(0, 0);
+    main.querySelector("input")?.focus();
   } catch (error) {
     main.replaceChildren(h("p", { class: "error" }, error.message), button("Try again", start));
   }
