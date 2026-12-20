@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use axum::Router;
-use common::{http, listed, serve, Site, CSV};
+use common::{http, listed, read, serve, Site, CSV};
 use movie_match::catalog::today;
 use movie_match::dates::Date;
 use movie_match::tmdb::TmdbClient;
@@ -390,6 +390,50 @@ async fn the_homepage_scores_the_films_for_whoever_is_signed_in() {
         .await;
     let (_, films) = site.get(path).await;
     assert_eq!(titles(&films), ["\"Just Out\"", "\"Soon a Comedy\""]);
+}
+
+#[tokio::test]
+async fn visitors_get_scores_from_their_letterboxd_without_an_account() {
+    let site = Site::unused("preview").await;
+    let site = &site;
+    let preview = |name: &str| {
+        let body = json!({ "username": name });
+        async move { read(site.send("preview", &body, &[]).await).await }
+    };
+
+    let (status, found) = preview("@fan").await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert_eq!(found["username"], "fan");
+    assert_eq!(found["ratings"], 3);
+    let films = found["films"].as_array().expect("films");
+    let titles: Vec<_> = films
+        .iter()
+        .filter_map(|film| film["title"].as_str())
+        .collect();
+    assert_eq!(titles, ["Just Out", "Soon a Drama", "Soon a Comedy"]);
+    assert!(films.iter().all(|film| film["score"].is_u64()), "{found}");
+    assert!(
+        site.site.setup_code().is_some(),
+        "no account was made for them"
+    );
+
+    assert_eq!(preview("not a name").await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(preview("nobody").await.0, StatusCode::BAD_GATEWAY);
+    let (status, too_few) = preview("me").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(too_few["error"]
+        .as_str()
+        .is_some_and(|why| why.contains("and me has 1.")));
+
+    // Scores found lately cost nothing, so they never run out.
+    for _ in 0..20 {
+        assert_eq!(preview("FAN").await, (StatusCode::OK, found.clone()));
+    }
+    // Every other look is a ranking, and only a few are allowed.
+    for _ in 0..7 {
+        assert_eq!(preview("me").await.0, StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(preview("me").await.0, StatusCode::TOO_MANY_REQUESTS);
 }
 
 #[tokio::test]

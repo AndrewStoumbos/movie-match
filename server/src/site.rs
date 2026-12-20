@@ -16,6 +16,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use lettre::Address;
+use movie_match::letterboxd::parse_username;
 use movie_match::store::{Store, FILES};
 use serde::{Deserialize, Serialize};
 
@@ -24,7 +25,7 @@ use crate::codes::{Codes, Purpose};
 use crate::failure::Failure;
 use crate::limit::Limiter;
 use crate::mail::Mailer;
-use crate::web::{self, done, Answer, CinemaFilm, Done, Services, Web};
+use crate::web::{self, done, Answer, CinemaFilm, Done, Preview, Services, Web};
 use crate::{Names, Visitor};
 
 /// How often the server checks whether today's lists still need ranking.
@@ -60,6 +61,11 @@ const SIGN_UP_EMAILS: (u32, Duration) = (200, DAY);
 const FORGOTTEN_PER_VISITOR: (u32, Duration) = (5, DAY);
 const FORGOTTEN_PER_ACCOUNT: (u32, Duration) = (20, DAY);
 
+/// Visitors' scores from Letterboxd, per address and for everyone. Each is a ranking, so
+/// strangers can't keep the server busy; scores found lately don't count.
+const PREVIEWS_PER_ADDRESS: (u32, Duration) = (10, Duration::from_secs(60 * 60));
+const PREVIEWS: (u32, Duration) = (300, DAY);
+
 /// The largest body of a request from someone not signed in.
 const MAX_FORM: usize = 4 * 1024;
 
@@ -93,6 +99,8 @@ pub struct Site {
     sign_up_emails: Limiter<()>,
     forgotten_by_visitor: Limiter<(Option<IpAddr>, u64)>,
     forgotten_by_account: Limiter<u64>,
+    previews_by_address: Limiter<Option<IpAddr>>,
+    previews: Limiter<()>,
 }
 
 /// What comes after a name and password, or a code.
@@ -131,6 +139,8 @@ impl Site {
             sign_up_emails: Limiter::new(SIGN_UP_EMAILS.0, SIGN_UP_EMAILS.1),
             forgotten_by_visitor: Limiter::new(FORGOTTEN_PER_VISITOR.0, FORGOTTEN_PER_VISITOR.1),
             forgotten_by_account: Limiter::new(FORGOTTEN_PER_ACCOUNT.0, FORGOTTEN_PER_ACCOUNT.1),
+            previews_by_address: Limiter::new(PREVIEWS_PER_ADDRESS.0, PREVIEWS_PER_ADDRESS.1),
+            previews: Limiter::new(PREVIEWS.0, PREVIEWS.1),
         }))
     }
 
@@ -539,6 +549,7 @@ pub fn router(site: Arc<Site>) -> Router {
     let open = Router::new()
         .route("/api/account", get(account))
         .route("/api/in-cinemas", get(in_cinemas))
+        .route("/api/preview", post(preview))
         .route("/api/sign-up", post(sign_up))
         .route("/api/sign-in", post(sign_in))
         .route("/api/sign-out", post(sign_out))
@@ -697,6 +708,33 @@ async fn account(State(site): State<Arc<Site>>, headers: HeaderMap) -> Json<Acco
 /// For the homepage, so for anyone.
 async fn in_cinemas(State(site): State<Arc<Site>>) -> Json<Vec<CinemaFilm>> {
     Json(site.services.in_cinemas().await)
+}
+
+#[derive(Deserialize)]
+struct PreviewBody {
+    username: String,
+}
+
+/// Scores the homepage's films from a Letterboxd member's recent ratings, for anyone.
+async fn preview(
+    State(site): State<Arc<Site>>,
+    Extension(visitor): Extension<Visitor>,
+    Json(body): Json<PreviewBody>,
+) -> Answer<Preview> {
+    let Some(username) = parse_username(&body.username) else {
+        return Err(Failure::bad(
+            "Type your Letterboxd username, or paste a link to your profile.",
+        ));
+    };
+    if let Some(found) = site.services.cached_preview(&username) {
+        return Ok(Json(found));
+    }
+    let slow_down = "You've tried a few names already. Try again in an hour.";
+    limited(site.previews_by_address.allow(visitor.address), slow_down)?;
+    let busy =
+        "Lots of people have tried Movie Match today. Try again tomorrow, or create an account.";
+    limited(site.previews.allow(()), busy)?;
+    Ok(Json(site.services.preview(&username).await?))
 }
 
 #[derive(Deserialize)]

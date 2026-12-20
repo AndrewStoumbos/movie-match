@@ -917,7 +917,9 @@ function inCinemas() {
         film && soft(film.release_date <= today ? "Out now" : released(film)),
       ),
     ];
-    const ticket = h("li", {}, scored ? h("a", { href: `#film/${film.id}`, draggable: "false" }, parts) : parts);
+    // A visitor's scores can't be explained without an account.
+    const linked = scored && me;
+    const ticket = h("li", {}, linked ? h("a", { href: `#film/${film.id}`, draggable: "false" }, parts) : parts);
     ticket.style.setProperty("--accent", `var(--${RAINBOW[i % RAINBOW.length]})`);
     return ticket;
   };
@@ -968,10 +970,24 @@ function inCinemas() {
       ? `Your best matches, scored out of 100 from your ${plural(state.ratings.total, "rating")}. Choose one to see why.`
       : state?.ratings
         ? "Once your films are ranked, each question mark becomes your own score."
-        : "Add your ratings, and each question mark becomes your own score.";
+        : me
+          ? "Add your ratings, and each question mark becomes your own score."
+          : "Type your Letterboxd username above, and each question mark becomes your own score.";
     // The page is fine without them.
     const found = await api(ranked ? "in-cinemas/scored" : "in-cinemas").catch(() => []);
-    if (!current()) return;
+    if (current()) draw(found);
+  });
+
+  /** A visitor's scores from Letterboxd (see `previewForm`). */
+  function preview({ username, ratings, films }) {
+    heading.textContent = `Out now and coming soon, scored for ${username}`;
+    about.textContent =
+      `${username}'s best matches, scored out of 100 from ${plural(ratings, "recent Letterboxd rating")}. ` +
+      "With an account, import your whole history for scores that know you better, and see why each film scored what it did.";
+    draw(films);
+  }
+
+  function draw(found) {
     section.hidden = found.length === 0;
     section.classList.remove("gliding");
     films.removeAttribute("aria-busy");
@@ -988,8 +1004,33 @@ function inCinemas() {
     films.append(...again);
     films.style.animationDuration = `${count * GLIDE}s`;
     section.classList.add("gliding");
+  }
+  return { node: section, load, preview };
+}
+
+/** For visitors: scores from their recent Letterboxd ratings, shown in `strip`, with no account needed. */
+function previewForm(strip) {
+  const [row, input] = field("letterboxd", "Try it with your Letterboxd username", "Your profile must be public. No account needed.", {
+    autocomplete: "off",
+    autocapitalize: "none",
+    spellcheck: "false",
+    maxlength: 100,
+    placeholder: "username",
   });
-  return { node: section, load };
+  const waiting = busy("Reading your ratings and scoring the films. This can take a minute…");
+  waiting.hidden = true;
+  const form = accountForm([row, waiting], "Score films for me", async () => {
+    waiting.hidden = false;
+    try {
+      const found = await api("preview", { method: "POST", body: { username: input.value } });
+      strip.preview(found);
+      strip.node.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    } finally {
+      waiting.hidden = true;
+    }
+  });
+  form.classList.add("try");
+  return form;
 }
 
 /** The homepage: the same for everyone, except that whoever is signed in has their scores and their own buttons. */
@@ -1042,7 +1083,8 @@ function homePage() {
   );
   const load = () => {
     const unrated = me && !state.ratings;
-    opening.replaceChildren(unrated ? firstImport() : h("div", { class: "row" }, first(), second()));
+    const buttons = h("div", { class: "row" }, first(), second());
+    opening.replaceChildren(unrated ? firstImport() : me ? buttons : h("div", { class: "stack" }, previewForm(strip), buttons));
     end.replaceChildren(...(unrated ? [] : [first()]));
     strip.load();
   };
