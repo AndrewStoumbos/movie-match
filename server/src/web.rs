@@ -63,6 +63,13 @@ const OUT_NOW_MIN_VOTES: u32 = 10;
 /// How many scored films the homepage shows, about as many as a visitor sees without scores.
 const SCORED_IN_CINEMAS: usize = 20;
 
+/// Of those, how many are the lowest scores among films lots of people have seen, so the
+/// scores show what someone probably won't like as well as what they will.
+const LOWS_IN_CINEMAS: usize = 2;
+
+/// Votes on TMDB for a film to count as seen by lots of people for [`LOWS_IN_CINEMAS`].
+const WIDELY_SEEN_VOTES: u32 = 100;
+
 /// How long a visitor's films are kept, so any number of visitors costs TMDB a few requests a day.
 const IN_CINEMAS_MAX_AGE: Duration = Duration::from_secs(6 * 60 * 60);
 
@@ -71,6 +78,10 @@ const IN_CINEMAS_RETRY: Duration = Duration::from_secs(5 * 60);
 
 /// The longest a visitor waits for them.
 const IN_CINEMAS_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The fewest films worth showing from a visitor's own country. With fewer, they're shown
+/// America's, where TMDB knows the most.
+const IN_CINEMAS_FEWEST: usize = 6;
 
 /// The fewest rated films in a visitor's Letterboxd feed worth scoring films from.
 const PREVIEW_MIN_RATINGS: usize = 3;
@@ -195,9 +206,11 @@ pub struct Services {
     rankings: Semaphore,
     /// Visitors' rankings running at once, so members always have a turn of their own.
     previews: Semaphore,
-    /// Visitors' scores, by lowercase Letterboxd username.
-    previewed: Mutex<HashMap<String, (Instant, Preview)>>,
-    in_cinemas: tokio::sync::Mutex<InCinemas>,
+    /// Visitors' scores, by lowercase Letterboxd username and country.
+    previewed: Mutex<HashMap<(String, Region), (Instant, Preview)>>,
+    /// Films for visitors, by country. At most one list per two letters, however many
+    /// countries visitors claim to be in.
+    in_cinemas: Mutex<HashMap<Region, Arc<tokio::sync::Mutex<InCinemas>>>>,
 }
 
 /// A visitor's scores for the homepage's films, from their recent Letterboxd ratings.
@@ -246,7 +259,7 @@ impl Services {
             rankings: Semaphore::new(RANKINGS_AT_ONCE),
             previews: Semaphore::new(1),
             previewed: Mutex::default(),
-            in_cinemas: tokio::sync::Mutex::default(),
+            in_cinemas: Mutex::default(),
         })
     }
 
@@ -262,40 +275,47 @@ impl Services {
         Fetcher::new(self.client.clone(), cache)
     }
 
-    fn previewed(&self) -> MutexGuard<'_, HashMap<String, (Instant, Preview)>> {
+    fn previewed(&self) -> MutexGuard<'_, HashMap<(String, Region), (Instant, Preview)>> {
         self.previewed
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Scores already found for `username` (see [`parse_username`]) lately.
-    pub(crate) fn cached_preview(&self, username: &str) -> Option<Preview> {
+    /// Scores already found lately for `username` (see [`parse_username`]) in `country`
+    /// (see [`Services::country_for`]).
+    pub(crate) fn cached_preview(&self, username: &str, country: Region) -> Option<Preview> {
         let previewed = self.previewed();
-        let (at, preview) = previewed.get(&username.to_lowercase())?;
+        let (at, preview) = previewed.get(&(username.to_lowercase(), country))?;
         (at.elapsed() < PREVIEW_MAX_AGE).then(|| preview.clone())
     }
 
-    /// Scores the homepage's films from `username`'s recent Letterboxd ratings, for someone
-    /// without an account. Nothing is saved but the scores, for a while.
-    pub(crate) async fn preview(&self, username: &str) -> Result<Preview, Failure> {
+    /// Scores the homepage's films for `country` from `username`'s recent Letterboxd
+    /// ratings, for someone without an account. Nothing is saved but the scores, for a while.
+    pub(crate) async fn preview(
+        &self,
+        username: &str,
+        country: Region,
+    ) -> Result<Preview, Failure> {
         let busy = || {
             let why = "Lots of people are trying Movie Match right now. Try again in a minute.";
             Failure(StatusCode::SERVICE_UNAVAILABLE, why.into())
         };
-        let found = tokio::time::timeout(PREVIEW_TIMEOUT, self.find_preview(username)).await;
-        let preview = found.map_err(|_| busy())??;
+        let found = self.find_preview(username, country);
+        let preview = tokio::time::timeout(PREVIEW_TIMEOUT, found)
+            .await
+            .map_err(|_| busy())??;
         let mut previewed = self.previewed();
         if previewed.len() >= PREVIEWS_KEPT {
             previewed.retain(|_, (at, _)| at.elapsed() < PREVIEW_MAX_AGE);
         }
         if previewed.len() < PREVIEWS_KEPT {
-            let key = username.to_lowercase();
+            let key = (username.to_lowercase(), country);
             previewed.insert(key, (Instant::now(), preview.clone()));
         }
         Ok(preview)
     }
 
-    async fn find_preview(&self, username: &str) -> Result<Preview, Failure> {
+    async fn find_preview(&self, username: &str, country: Region) -> Result<Preview, Failure> {
         let Ok(_turn) = self.previews.acquire().await else {
             return Err(anyhow::anyhow!("the server is shutting down").into());
         };
@@ -315,7 +335,11 @@ impl Services {
         let Ok(_ranking) = self.rankings.acquire().await else {
             return Err(anyhow::anyhow!("the server is shutting down").into());
         };
-        let options = Settings::default().options();
+        let settings = Settings {
+            upcoming_region: country.to_string(),
+            ..Settings::default()
+        };
+        let options = settings.options();
         let ranking = recommend::rank_upcoming(&self.fetcher(false), &movies, &options).await?;
         Ok(Preview {
             username: username.to_string(),
@@ -324,19 +348,45 @@ impl Services {
         })
     }
 
-    /// Popular films just out in cinemas or about to be, oldest first. The last ones found
-    /// if TMDB can't say, so maybe none. Visitors who ask at once share one request.
-    pub(crate) async fn in_cinemas(&self) -> Vec<CinemaFilm> {
-        let mut known = self.in_cinemas.lock().await;
+    /// The country whose films to show someone in `country`: theirs, unless TMDB knows too
+    /// few films there or they didn't say, then America.
+    pub(crate) async fn country_for(&self, country: Option<Region>) -> Region {
+        match country {
+            Some(country) if self.in_cinemas_of(country).await.len() >= IN_CINEMAS_FEWEST => {
+                country
+            }
+            _ => Region::US,
+        }
+    }
+
+    /// Popular films just out in cinemas or about to be in `country` (see
+    /// [`Services::country_for`]), oldest first.
+    pub(crate) async fn in_cinemas(&self, country: Option<Region>) -> Vec<CinemaFilm> {
+        let country = self.country_for(country).await;
+        self.in_cinemas_of(country).await
+    }
+
+    /// [`Services::in_cinemas`] for `country`. The last ones found if TMDB can't say, so
+    /// maybe none. Visitors who ask at once share one request.
+    async fn in_cinemas_of(&self, country: Region) -> Vec<CinemaFilm> {
+        let known = {
+            let mut lists = self
+                .in_cinemas
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            Arc::clone(lists.entry(country).or_default())
+        };
+        let mut known = known.lock().await;
         if known.next_look.is_none_or(|at| at <= Instant::now()) {
-            let found = tokio::time::timeout(IN_CINEMAS_TIMEOUT, self.find_in_cinemas()).await;
+            let found = self.find_in_cinemas(country);
+            let found = tokio::time::timeout(IN_CINEMAS_TIMEOUT, found).await;
             let wait = match found.context("TMDB took too long").flatten() {
                 Ok(films) => {
                     known.films = films;
                     IN_CINEMAS_MAX_AGE
                 }
                 Err(err) => {
-                    eprintln!("warning: can't list films for the homepage: {err:#}");
+                    eprintln!("warning: can't list films for the homepage in {country}: {err:#}");
                     IN_CINEMAS_RETRY
                 }
             };
@@ -345,13 +395,14 @@ impl Services {
         known.films.clone()
     }
 
-    async fn find_in_cinemas(&self) -> anyhow::Result<Vec<CinemaFilm>> {
+    async fn find_in_cinemas(&self, country: Region) -> anyhow::Result<Vec<CinemaFilm>> {
         let (from, to) = in_cinemas_dates();
-        // Without a country, the list fills up with films that never reach cinemas.
+        // Without a country, the list fills up with films that never reach cinemas. With
+        // one, each film's date is the one there.
         let query = Discover {
             from: Some(&from),
             to: Some(&to),
-            theatrical_in: Region::parse("US"),
+            theatrical_in: Some(country),
             ..Discover::default()
         };
         let found = self.client.discover(query, 1).await?.results.into_iter();
@@ -911,11 +962,11 @@ async fn scored_in_cinemas(Extension(web): Extension<Arc<Web>>) -> Json<Vec<Cine
     Json(films)
 }
 
-/// `ranking`'s best matches among films just out or about to be, oldest first, leaving out
-/// the films `not_interested`.
+/// `ranking`'s best matches among films just out or about to be, and a few of its worst
+/// (see [`pick_in_cinemas`]), leaving out the films `not_interested`.
 fn best_in_cinemas(ranking: &Ranking, not_interested: &BTreeSet<u64>) -> Vec<CinemaFilm> {
     let (from, to) = in_cinemas_dates();
-    let mut films: Vec<_> = ranking
+    let films = ranking
         .recent
         .iter()
         .chain(&ranking.ranked)
@@ -924,17 +975,41 @@ fn best_in_cinemas(ranking: &Ranking, not_interested: &BTreeSet<u64>) -> Vec<Cin
             (from.as_str()..=to.as_str()).contains(&ranked.movie.release_date.as_str())
         })
         .filter_map(|ranked| {
-            Some(CinemaFilm {
+            let film = CinemaFilm {
                 id: ranked.movie.id,
                 poster: ranked.movie.poster_url("w342")?,
                 title: ranked.movie.title.clone(),
                 release_date: ranked.movie.release_date.clone(),
                 score: Some(ranked.score),
-            })
+            };
+            Some((film, ranked.movie.vote_count.unwrap_or(0)))
         })
         .collect();
-    films.sort_by_key(|film| std::cmp::Reverse(film.score));
-    films.truncate(SCORED_IN_CINEMAS);
+    pick_in_cinemas(films)
+}
+
+/// [`SCORED_IN_CINEMAS`] of `films` (each with its votes), oldest first: the best scores,
+/// and in place of the last few, the [`LOWS_IN_CINEMAS`] lowest among widely seen films.
+fn pick_in_cinemas(mut films: Vec<(CinemaFilm, u32)>) -> Vec<CinemaFilm> {
+    films.sort_by_key(|(film, _)| std::cmp::Reverse(film.score));
+    let best = films.len().min(SCORED_IN_CINEMAS - LOWS_IN_CINEMAS);
+    let rest = films.split_off(best);
+    // The lowest come last.
+    let lows: Vec<u64> = rest
+        .iter()
+        .rev()
+        .filter(|(_, votes)| *votes >= WIDELY_SEEN_VOTES)
+        .take(LOWS_IN_CINEMAS)
+        .map(|(film, _)| film.id)
+        .collect();
+    let (lows, others): (Vec<_>, Vec<_>) = rest
+        .into_iter()
+        .partition(|(film, _)| lows.contains(&film.id));
+    // The next best fill any places the lows don't.
+    let room = SCORED_IN_CINEMAS - best - lows.len();
+    films.extend(others.into_iter().take(room));
+    films.extend(lows);
+    let mut films: Vec<CinemaFilm> = films.into_iter().map(|(film, _)| film).collect();
     films.sort_by(|a, b| a.release_date.cmp(&b.release_date));
     films
 }
@@ -1331,4 +1406,52 @@ async fn clear_downloads(
         }
     }
     done("Downloaded data cleared.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Films 1 to `count`, the lower the id the better the score, each with `votes(id)`.
+    fn films(count: u64, votes: impl Fn(u64) -> u32) -> Vec<(CinemaFilm, u32)> {
+        let film = |id: u64| CinemaFilm {
+            id,
+            title: format!("Film {id}"),
+            release_date: format!("2030-01-{:02}", 31 - id % 30),
+            poster: String::new(),
+            score: Some(u8::try_from(100 - id).unwrap_or_default()),
+        };
+        (1..=count).map(|id| (film(id), votes(id))).collect()
+    }
+
+    fn ids(picked: &[CinemaFilm]) -> BTreeSet<u64> {
+        picked.iter().map(|film| film.id).collect()
+    }
+
+    #[test]
+    fn the_strip_shows_the_best_and_the_lowest_widely_seen_films() {
+        // Only 25 and 28 to 30 have lots of votes: the lowest two of them take the last places.
+        let seen = |id| if id == 25 || id >= 28 { 500 } else { 10 };
+        let picked = pick_in_cinemas(films(30, seen));
+        let mut expected: BTreeSet<u64> = (1..=18).collect();
+        expected.extend([29, 30]);
+        assert_eq!(ids(&picked), expected);
+        let dates: Vec<_> = picked.iter().map(|film| &film.release_date).collect();
+        assert!(dates.is_sorted(), "oldest first");
+    }
+
+    #[test]
+    fn without_widely_seen_lows_the_next_best_are_shown() {
+        assert_eq!(ids(&pick_in_cinemas(films(30, |_| 10))), (1..=20).collect());
+        let one_low = pick_in_cinemas(films(30, |id| if id == 27 { 500 } else { 10 }));
+        let mut expected: BTreeSet<u64> = (1..=19).collect();
+        expected.insert(27);
+        assert_eq!(ids(&one_low), expected);
+        // A low already among the best isn't shown twice.
+        assert_eq!(
+            ids(&pick_in_cinemas(films(19, |_| 500))),
+            (1..=19).collect()
+        );
+        assert!(pick_in_cinemas(Vec::new()).is_empty());
+    }
 }

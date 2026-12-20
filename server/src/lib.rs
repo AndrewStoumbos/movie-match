@@ -28,7 +28,7 @@ use failure::Failure;
 use movie_match::cache::DiskCache;
 use movie_match::catalog::CATALOG_MAX_AGE;
 use movie_match::fetch::{DETAILS_MAX_AGE, FILMOGRAPHY_MAX_AGE, WATCH_MAX_AGE};
-use movie_match::tmdb::{SERVER_REFUSAL, SERVER_TMDB_PATH};
+use movie_match::tmdb::{Region, SERVER_REFUSAL, SERVER_TMDB_PATH};
 use serde::{Deserialize, Serialize};
 
 /// The real TMDB API.
@@ -76,6 +76,9 @@ pub struct Names {
 
 const FORWARDED_FOR: &str = "x-forwarded-for";
 const FORWARDED_PROTO: &str = "x-forwarded-proto";
+/// The visitor's country, added by Cloudflare: a two-letter code, or `XX` and `T1` when
+/// it can't say.
+const CLOUDFLARE_COUNTRY: &str = "cf-ipcountry";
 
 impl Names {
     fn is_public(&self, name: &str) -> bool {
@@ -122,6 +125,10 @@ pub struct Visitor {
     /// What to count their tries by: their address, or for IPv6 their part of the network,
     /// as one person has countless addresses there. `None` if it isn't known.
     pub address: Option<IpAddr>,
+    /// Where they probably are, for showing films in their country's cinemas: as the proxy
+    /// says, or else as their browser's language does (`en-GB`). `None` if neither says.
+    /// Only ever picks which films to show, so it needn't be true.
+    pub country: Option<Region>,
 }
 
 impl Visitor {
@@ -133,7 +140,19 @@ impl Visitor {
             .and_then(|list| list.to_str().ok()?.rsplit(',').next()?.trim().parse().ok());
         let address = forwarded.or(sender(request));
         let scheme = request.headers().get(FORWARDED_PROTO);
+        let header = |name| request.headers().get(name)?.to_str().ok();
+        let from_proxy = header(CLOUDFLARE_COUNTRY)
+            .filter(|_| names.public.is_some())
+            .and_then(Region::parse)
+            .filter(|country| country.as_str() != "XX");
+        let from_browser = || {
+            let first = header(header::ACCEPT_LANGUAGE.as_str())?
+                .split([',', ';'])
+                .next()?;
+            Region::from_locale(first.trim())
+        };
         Self {
+            country: from_proxy.or_else(from_browser),
             outside: names.is_from_outside(request),
             https: names.is_public(&host_name(request))
                 || scheme.is_some_and(|scheme| scheme == "https"),
@@ -452,5 +471,44 @@ mod tests {
         ] {
             assert!(visitor(outside).outside, "{outside}");
         }
+    }
+
+    #[test]
+    fn a_visitors_country_comes_from_cloudflare_then_their_browser() {
+        let country = |public: bool, headers: &[(&str, &str)]| {
+            let mut request = Request::builder().header("host", "movies.example.org");
+            for (name, value) in headers {
+                request = request.header(*name, *value);
+            }
+            let request = request.body(axum::body::Body::empty()).expect("request");
+            let names = Names {
+                allowed: vec![],
+                public: public.then(|| "movies.example.org".into()),
+            };
+            Visitor::of(&request, &names)
+                .country
+                .map(|c| c.as_str().to_string())
+        };
+        let browser = ("accept-language", "en-GB,en;q=0.9,fr;q=0.8");
+        let some = |code: &str| Some(code.to_string());
+        assert_eq!(
+            country(true, &[("cf-ipcountry", "fr"), browser]),
+            some("FR")
+        );
+        assert_eq!(
+            country(true, &[("cf-ipcountry", "XX"), browser]),
+            some("GB")
+        );
+        assert_eq!(
+            country(true, &[("cf-ipcountry", "T1"), browser]),
+            some("GB")
+        );
+        // Without a proxy, nobody adds the header, so it's whatever the sender likes.
+        assert_eq!(
+            country(false, &[("cf-ipcountry", "FR"), browser]),
+            some("GB")
+        );
+        assert_eq!(country(true, &[("accept-language", "en;q=1, de-DE")]), None);
+        assert_eq!(country(true, &[]), None);
     }
 }

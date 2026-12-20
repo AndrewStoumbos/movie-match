@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::extract::Query;
 use axum::http::StatusCode;
+use axum::routing::get;
 use axum::Router;
 use common::{http, listed, read, serve, Site, CSV};
 use movie_match::catalog::today;
@@ -434,6 +436,42 @@ async fn visitors_get_scores_from_their_letterboxd_without_an_account() {
         assert_eq!(preview("me").await.0, StatusCode::BAD_REQUEST);
     }
     assert_eq!(preview("me").await.0, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn visitors_see_films_in_their_own_countrys_cinemas() {
+    // Six British films, one French one, and two American ones.
+    let listed = |Query(query): Query<Vec<(String, String)>>| async move {
+        let region = query.iter().find(|(name, _)| name == "region");
+        let (prefix, count) = match region.map(|(_, value)| value.as_str()) {
+            Some("GB") => ("British", 6),
+            Some("FR") => ("French", 1),
+            _ => ("American", 2),
+        };
+        let films: Vec<Value> = (1..=count)
+            .map(|id| json!({ "id": id, "title": format!("{prefix} {id}"), "release_date": "2030-01-01", "poster_path": "/a.jpg" }))
+            .collect();
+        axum::Json(json!({ "page": 1, "total_pages": 1, "results": films }))
+    };
+    let tmdb = serve(Router::new().route("/discover/movie", get(listed))).await;
+    let site = Site::with_tmdb("countries", tmdb).await;
+
+    let first_title = |language: &'static str| {
+        let request = http()
+            .get(format!("{}/api/in-cinemas", site.url))
+            .header("accept-language", language);
+        async move {
+            let (_, films) = read(request.send().await.expect("request")).await;
+            films[0]["title"].as_str().unwrap_or_default().to_string()
+        }
+    };
+    assert_eq!(first_title("en-GB,en;q=0.9").await, "British 1");
+    assert_eq!(first_title("en").await, "American 1", "no country");
+    assert_eq!(
+        first_title("fr-FR").await,
+        "American 1",
+        "too few French films"
+    );
 }
 
 #[tokio::test]
