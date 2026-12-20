@@ -961,6 +961,8 @@ function inCinemas() {
   strip.addEventListener("wheel", (event) => (event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) && stop(), {
     passive: true,
   });
+  // Once a visitor has their scores, a list still on its way is old news.
+  let previewed = false;
   const load = latest(async (current) => {
     const ranked = Boolean(state?.ranking);
     heading.textContent = ranked
@@ -975,11 +977,12 @@ function inCinemas() {
           : "Type your Letterboxd username above, and each question mark becomes your own score.";
     // The page is fine without them.
     const found = await api(ranked ? "in-cinemas/scored" : "in-cinemas").catch(() => []);
-    if (current()) draw(found);
+    if (current() && !previewed) draw(found);
   });
 
   /** A visitor's scores from Letterboxd (see `previewForm`). */
   function preview({ username, ratings, films }) {
+    previewed = true;
     heading.textContent = `Out now and coming soon, scored for ${username}`;
     about.textContent =
       `${username}'s best matches, scored out of 100 from ${plural(ratings, "recent Letterboxd rating")}. ` +

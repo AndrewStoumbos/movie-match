@@ -11,7 +11,7 @@ use axum::extract::Query;
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::Router;
-use common::{http, listed, read, serve, Site, CSV};
+use common::{from_internet, http, listed, read, serve, Site, CSV};
 use movie_match::catalog::today;
 use movie_match::dates::Date;
 use movie_match::tmdb::TmdbClient;
@@ -436,6 +436,26 @@ async fn visitors_get_scores_from_their_letterboxd_without_an_account() {
         assert_eq!(preview("me").await.0, StatusCode::BAD_REQUEST);
     }
     assert_eq!(preview("me").await.0, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn names_that_cant_be_scored_dont_use_up_everyones_previews() {
+    let site = Site::unused("preview-junk").await;
+    let body = |name: &str| json!({ "username": name });
+    // More than the site takes in a day, each with too few ratings to score.
+    for visitor in 0..30 {
+        let from = format!("198.51.100.{visitor}");
+        for _ in 0..10 {
+            let answer = site
+                .send("preview", &body("me"), &from_internet(&from))
+                .await;
+            assert_eq!(answer.status(), StatusCode::BAD_REQUEST);
+        }
+    }
+    let answer = site
+        .send("preview", &body("fan"), &from_internet("203.0.113.1"))
+        .await;
+    assert_eq!(answer.status(), StatusCode::OK);
 }
 
 #[tokio::test]

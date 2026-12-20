@@ -184,6 +184,11 @@ impl Accounts {
         self.saved().accounts.is_empty()
     }
 
+    /// Refuses a new account if there are `most` already.
+    pub fn has_room(&self, most: usize) -> Result<(), Failure> {
+        has_room(&self.saved(), most)
+    }
+
     pub fn exists(&self, id: u64) -> bool {
         self.saved().accounts.iter().any(|account| account.id == id)
     }
@@ -500,6 +505,10 @@ fn check_room(saved: &Saved, name: &str, most: usize) -> Result<(), Failure> {
             "That username is taken.".into(),
         ));
     }
+    has_room(saved, most)
+}
+
+fn has_room(saved: &Saved, most: usize) -> Result<(), Failure> {
     if saved.accounts.len() >= most {
         return Err(Failure(
             StatusCode::FORBIDDEN,
