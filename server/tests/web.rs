@@ -10,6 +10,8 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use axum::Router;
 use common::{http, listed, serve, Site, CSV};
+use movie_match::catalog::today;
+use movie_match::dates::Date;
 use movie_match::tmdb::TmdbClient;
 use serde_json::{json, Value};
 
@@ -336,6 +338,27 @@ async fn visitors_see_films_in_cinemas_from_a_single_lookup() {
     assert_eq!(second, first);
     assert_eq!(third, first);
     assert_eq!(asked.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn visitors_arent_shown_films_that_are_out_but_nobody_has_seen() {
+    let film = |title: &str, release_date: &str, votes: Value| json!({ "id": 1, "title": title, "release_date": release_date, "poster_path": "/a.jpg", "vote_count": votes });
+    let today = Date::from_unix_days(today()).to_string();
+    let films = json!({ "page": 1, "total_pages": 1, "results": [
+        film("Unseen", "2020-01-01", json!(0)),
+        film("Barely seen", "2020-01-01", json!(9)),
+        film("No count", "2020-01-01", Value::Null),
+        film("Unseen, out today", &today, json!(0)),
+        film("Seen", "2020-01-01", json!(10)),
+        film("Seen, out today", &today, json!(10)),
+        film("Not out yet", "2030-01-01", json!(0)),
+    ] });
+    let (site, _) = site_listing("unseen", StatusCode::OK, films).await;
+
+    let (_, films) = site.get_as("", "in-cinemas").await;
+    let films = films.as_array().expect("films").iter();
+    let titles: Vec<_> = films.filter_map(|film| film["title"].as_str()).collect();
+    assert_eq!(titles, ["Seen", "Seen, out today", "Not out yet"]);
 }
 
 #[tokio::test]

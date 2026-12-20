@@ -20,6 +20,8 @@ pub struct Movie {
     /// Path of the poster image; see [`Movie::poster_url`].
     #[serde(default)]
     pub poster_path: Option<String>,
+    #[serde(default)]
+    pub vote_count: Option<u32>,
 }
 
 impl Movie {
